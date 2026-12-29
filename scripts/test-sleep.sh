@@ -81,11 +81,17 @@ until grep -q 'ready, sound is playing' "$log"; do
 done
 n=1
 while [ "$n" -le "$rounds" ]; do
-  # Never sleep without a wake-up set.
-  sudo -n pmset relative wake 25 >/dev/null || { echo "Could not schedule a wake-up, stopping."; exit 1; }
+  # Never sleep without a wake-up set. Falling asleep takes about 13 s here, so 45 s leaves a real sleep.
+  sudo -n pmset relative wake 45 >/dev/null || { echo "Could not schedule a wake-up, stopping."; exit 1; }
+  old=$(stamp waketime)
   pmset sleepnow >/dev/null
-  sleep 5
-  caffeinate -u -t 2
+  t=0
+  while [ "$(stamp waketime)" = "$old" ]; do
+    t=$((t + 1))
+    [ $t -ge 120 ] && { echo "The Mac did not sleep in round $n, stopping."; exit 1; }
+    sleep 1
+  done
+  caffeinate -u -t 2 # screen on, so the monitor's sound comes back
   until grep -q "^round $n done" "$log"; do
     kill -0 $e 2>/dev/null || exit 1
     sudo -n -v 2>/dev/null
