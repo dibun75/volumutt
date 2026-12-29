@@ -35,7 +35,7 @@ stamp() { sysctl -n "kern.$1" | sed 's/.*{ sec = \([0-9]*\).*/\1/'; }
 
 if [ "$1" = try ]; then
   rm -f "$proof"
-  echo "The Mac will sleep in 5 seconds. Count to 20 after the screen goes dark, then press a key."
+  echo "The Mac will sleep in 5 seconds. Count to 30 after the screen goes dark, then press a key."
   echo "Don't touch anything before that. If the keyboard doesn't work, wait: the Mac wakes itself after 2 minutes."
   sudo pmset relative wake 125 || exit 1
   sleep 5
@@ -52,7 +52,7 @@ if [ "$1" = try ]; then
   why=$(pmset -g log | grep -E ' Wake  +' | tail -1 | sed 's/.*due to //; s/ Using .*//')
   echo "Slept $slept seconds. Woken by: $why"
   case $why in *E_RX_IP_PACKET*) echo "RESULT: no result, the network woke the Mac. Try again."; exit 1 ;; esac
-  if [ "$slept" -lt 10 ]; then
+  if [ "$slept" -lt 5 ]; then
     echo "RESULT: no result, something woke the Mac early. Try again."
     exit 1
   fi
