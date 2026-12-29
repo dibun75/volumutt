@@ -64,11 +64,14 @@ No captured audio is written to disk. Logs hold numbers only.
 
 ## Devices
 
-- Test 1: Mac mini speakers and the monitor's audio output, if measurement shows their clocks differ. Otherwise a USB or
-  Bluetooth device.
-- Test 2: AirPods or another Bluetooth headset.
-- Test 4: a microphone (the Mac mini has none) and someone or something at the other end of the call.
-- Test 6: any AirPlay speaker or TV.
+- Test 1: Mac mini speakers plus an output with its own clock. The Samsung monitor doesn't count (see Results). AirPods or
+  the Shokz headset are next, if measurement shows a separate clock and the battery lasts. Otherwise a USB audio device.
+  A 15-minute rehearsal comes before the 8 hours.
+- Test 2: AirPods.
+- Test 3: on the Mac mini, and on the MacBook Pro including closing the lid.
+- Test 4: AirPods as the microphone with a phone at the other end, and once with the MacBook's own microphone, because
+  AirPods change audio mode during calls.
+- Test 6: LG OLED TV, if it supports AirPlay.
 
 ## How to run
 
@@ -95,7 +98,7 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
 - **Test 1, one-minute trials: clean, but not the real test.** Two apps, speakers and monitor: 0 clicks, 0 dropouts,
   0 skipped cycles, 0 overloads. Engine CPU 4 to 5% of one core (including the checks), memory 6 MB.
 - **The speakers and the monitor share one clock.** Over 55 s they ran 3.05 and 3.07 ppm from the Mac's own clock, so this
-  pair can't show drift. Test 1 needs a USB or Bluetooth output to count.
+  pair can't show drift. An 8-hour run on it was started and stopped within a minute for that reason.
 - **Test 3, part: no hold on sleep.** With a routed app playing or idle, `pmset -g assertions` listed none for the engine.
   Full sleep and wake rounds are still to do.
 - **Test 5, part: the audio service drops our tap's connections about 10 ms after `kill -9`** (one kill, from the system
