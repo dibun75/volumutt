@@ -13,7 +13,7 @@ fi
 tail_pid=
 womp=$(pmset -g | awk '$1 == "womp" { print $2 }')
 restore() {
-  [ -n "$tail_pid" ] && kill "$tail_pid" 2>/dev/null
+  [ -n "$tail_pid" ] && kill "$tail_pid" 2>/dev/null && pkill -f 'volumutt-engine recover --sleep'
   if [ "$womp" = 1 ]; then
     if sudo pmset -a womp 1; then echo "Wake for network access is back on."
     else echo "Could not restore it. Run: sudo pmset -a womp 1"; fi
