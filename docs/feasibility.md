@@ -73,6 +73,12 @@ No captured audio is written to disk. Logs hold numbers only.
   AirPods change audio mode during calls.
 - Test 6: LG OLED TV, if it supports AirPlay.
 
+## Safety in tests
+
+The Mac mini has a Bluetooth keyboard and mouse, so no test turns off, resets or unpairs anything. In test 2 a person puts
+the AirPods in their case and takes them out; the script only watches. The 20 sleep rounds refuse to start until one trial
+has shown that the keyboard wakes the Mac.
+
 ## How to run
 
 Build with `scripts/build.sh`, then:
@@ -82,7 +88,7 @@ Build with `scripts/build.sh`, then:
 | 0 | `scripts/engine.sh check` | Once, to allow audio recording |
 | 1 | `scripts/test-soak.sh UID-A UID-B` (UIDs from `scripts/engine.sh devices`) | No |
 | 2 | `scripts/test-bluetooth.sh` | Yes, to disconnect and reconnect |
-| 3 | `scripts/test-sleep.sh` | Yes, for the administrator password |
+| 3 | `scripts/test-sleep.sh try` first, then `scripts/test-sleep.sh` | Yes: wake it once by keyboard, then the password |
 | 4 | `scripts/test-call.sh chrome` or `zoom`, once in a call | Yes |
 | 5 | `scripts/test-kill.sh` | Yes, to listen |
 

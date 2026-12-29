@@ -128,7 +128,7 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
     for n in 1..=rounds {
         let ok = match unplug {
             Some(uid) => {
-                println!("\n>>> Round {n} of {rounds}: DISCONNECT the headset now");
+                println!("\n>>> Round {n} of {rounds}: put the AirPods in their case and close it");
                 while eyes[0].device().as_deref() == Some(uid) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -140,7 +140,7 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
                     ),
                     None => println!("FAILED: no sound while disconnected"),
                 }
-                println!(">>> now CONNECT it again");
+                println!(">>> now take them out and put them in your ears");
                 while !hal::output_devices().iter().any(|d| d.uid == uid) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
