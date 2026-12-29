@@ -119,7 +119,9 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
   during the test and restores it afterwards.
 - **Second keyboard wake trial: Bluetooth woke the Mac** 22 s after the screen went dark, which fits the instruction to count
   to 20 and press a key. The log can't tell the keyboard from the mouse, so Arunav was asked: it was the
-  mouse. The keyboard is still unproven, and the 20 rounds stay locked. The script wrongly
+  mouse, so the keyboard was still unproven. The script wrongly
   called it "no result": it wanted 10 s of sleep, but this Mac takes 13 s from dark screen to sleep. The limit is now 5 s.
+- **Third keyboard wake trial: passed.** The Mac slept 33 s, Bluetooth woke it, and Arunav confirmed it was a key press.
+  The 20 rounds are unlocked.
 
 Tests 2, 4 and 6: not run yet.
