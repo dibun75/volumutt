@@ -114,5 +114,8 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
   muting. The engine only makes private ones.
 - **One allocation on the audio thread,** in a trial, came from a lock in the test checker, not the engine. The lock is
   gone, and the next trial counted 0.
+- **Keyboard wake trial: no result.** The Mac slept for about one second, then a packet from another device on the local
+  network woke it (`pmset -g log`: `E_RX_IP_PACKET`). No key press was involved. The script now offers to switch off "Wake for network access"
+  during the test and restores it afterwards.
 
 Tests 2, 4 and 6: not run yet.

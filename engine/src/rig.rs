@@ -154,11 +154,15 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
             None => {
                 let before = asleep();
                 println!("\n{} round {n} of {rounds}: waiting for sleep", clock());
-                while asleep() - before < 3.0 {
+                while asleep() - before < 0.5 {
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                println!("{} awake after {:.0} s", clock(), asleep() - before);
-                let mut all = true;
+                let slept = asleep() - before;
+                println!("{} awake after {slept:.0} s", clock());
+                let mut all = slept >= 5.0;
+                if !all {
+                    println!("too short to count: something woke the Mac early");
+                }
                 for (i, (e, o)) in eyes.iter_mut().zip(&outs).enumerate() {
                     // A monitor can take a while to come back, so allow 20 s.
                     match e.wait_clean(o.as_deref(), Duration::from_secs(20)) {
