@@ -1,0 +1,268 @@
+//! Tests 2 to 5 of docs/feasibility.md. Each is one command.
+
+use super::*;
+
+fn say(i: usize, m: &str) {
+    println!("{}   [route {}] {m}", clock(), i + 1);
+}
+
+/// Watches one route from outside the audio path.
+struct Eye {
+    route: Arc<volumutt_engine::engine::RouteShared>,
+    heard: u64,
+    clicks: u64,
+    at: Instant,
+}
+
+impl Eye {
+    fn new(route: &Arc<volumutt_engine::engine::RouteShared>) -> Self {
+        Self {
+            route: route.clone(),
+            heard: 0,
+            clicks: 0,
+            at: Instant::now(),
+        }
+    }
+
+    /// UID of the device now in use.
+    fn device(&self) -> Option<String> {
+        self.route
+            .io
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(_, d)| d.uid.clone())
+    }
+
+    /// Waits until the route carries clean sound for a full second, on `uid` if given. Returns the time it took.
+    fn wait_clean(&mut self, uid: Option<&str>, limit: Duration) -> Option<Duration> {
+        let begin = Instant::now();
+        let mut clean_since: Option<Instant> = None;
+        while begin.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(100));
+            let (heard, clicks) = (
+                self.route.heard.load(Relaxed),
+                self.route.clicks.load(Relaxed),
+            );
+            let moving = heard > self.heard && clicks == self.clicks;
+            let right_place = uid.is_none_or(|u| self.device().as_deref() == Some(u));
+            (self.heard, self.clicks, self.at) = (heard, clicks, Instant::now());
+            if !(moving && right_place) {
+                clean_since = None;
+                continue;
+            }
+            let since = *clean_since.get_or_insert(self.at);
+            if since.elapsed() >= Duration::from_secs(1) {
+                return Some(since - begin);
+            }
+        }
+        None
+    }
+}
+
+fn ready() -> Res<bool> {
+    let ok = has_permission()?;
+    if !ok {
+        println!("{NO_PERMISSION}");
+    }
+    Ok(ok)
+}
+
+/// Seconds the Mac has spent asleep since some fixed point. The host clock stops during sleep, the wall clock doesn't.
+fn asleep() -> f64 {
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    wall - hal::host_now()
+}
+
+pub fn recover(args: &[String]) -> Res<ExitCode> {
+    let rounds: u32 = need(args, "--rounds")?.parse()?;
+    let unplug = opt(args, "--unplug");
+    if unplug.is_none() && !args.iter().any(|a| a == "--sleep") {
+        return Err("choose --unplug UID or --sleep".into());
+    }
+    if !ready()? {
+        return Ok(ExitCode::from(3));
+    }
+    // Loud enough to notice, still quiet: -40 dB.
+    let db = "-40";
+    let mut outs: Vec<Option<String>> = vec![unplug.map(str::to_string)];
+    if unplug.is_none() {
+        // Sleep: the default output, plus one other if there is one.
+        let default = hal::default_output()?.uid;
+        outs[0] = Some(default.clone());
+        outs.extend(
+            hal::output_devices()
+                .into_iter()
+                .map(|d| d.uid)
+                .find(|u| *u != default)
+                .map(Some),
+        );
+    }
+    let (mut players, mut specs) = (Vec::new(), Vec::new());
+    for (o, f) in outs.iter().zip([997.0, 1499.0]) {
+        let p = helper(
+            &strings(&["tone", "--db", db, "--freq", &f.to_string()]),
+            Stdio::null(),
+        )?;
+        specs.push(RouteSpec {
+            app: App::Pid(p.0.id() as i32),
+            output: o.clone(),
+            volume: 1.0,
+            check: Some((f, level(Some(db))?)),
+        });
+        players.push(p);
+    }
+    hal::allow_sleep()?;
+    let engine = Engine::start(specs, Box::new(say));
+    let mut eyes: Vec<Eye> = engine.routes.iter().map(Eye::new).collect();
+    for (e, o) in eyes.iter_mut().zip(&outs) {
+        e.wait_clean(o.as_deref(), Duration::from_secs(20))
+            .ok_or("sound did not start")?;
+    }
+    println!("{} ready, sound is playing", clock());
+
+    let mut good = 0;
+    for n in 1..=rounds {
+        let ok = match unplug {
+            Some(uid) => {
+                println!("\n>>> Round {n} of {rounds}: DISCONNECT the headset now");
+                while eyes[0].device().as_deref() == Some(uid) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let away = eyes[0].wait_clean(None, Duration::from_secs(10));
+                match away {
+                    Some(t) => println!(
+                        "sound moved to the default output after {:.1} s",
+                        t.as_secs_f64()
+                    ),
+                    None => println!("FAILED: no sound while disconnected"),
+                }
+                println!(">>> now CONNECT it again");
+                while !hal::output_devices().iter().any(|d| d.uid == uid) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                let back = eyes[0].wait_clean(Some(uid), Duration::from_secs(10));
+                match back {
+                    Some(t) => println!("sound back in the headset after {:.1} s", t.as_secs_f64()),
+                    None => println!("FAILED: no sound in the headset within 10 s"),
+                }
+                away.is_some() && back.is_some()
+            }
+            None => {
+                let before = asleep();
+                println!("\n{} round {n} of {rounds}: waiting for sleep", clock());
+                while asleep() - before < 3.0 {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                println!("{} awake after {:.0} s", clock(), asleep() - before);
+                let mut all = true;
+                for (i, (e, o)) in eyes.iter_mut().zip(&outs).enumerate() {
+                    // A monitor can take a while to come back, so allow 20 s.
+                    match e.wait_clean(o.as_deref(), Duration::from_secs(20)) {
+                        Some(t) => println!(
+                            "output {}: sound back after {:.1} s",
+                            i + 1,
+                            t.as_secs_f64()
+                        ),
+                        None => {
+                            println!("output {}: FAILED, no clean sound within 20 s", i + 1);
+                            all = false;
+                        }
+                    }
+                }
+                println!("round {n} done");
+                all
+            }
+        };
+        good += u32::from(ok);
+    }
+    println!("\nRESULT: {good} of {rounds} passed");
+    Ok(if good == rounds {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// Carries a call app's sound for a while, changes its volume every minute, and logs delay and faults.
+pub fn call(args: &[String]) -> Res<ExitCode> {
+    let app = need(args, "--app")?;
+    let minutes: u64 = need(args, "--minutes")?.parse()?;
+    if !ready()? {
+        return Ok(ExitCode::from(3));
+    }
+    hal::allow_sleep()?;
+    let spec = RouteSpec {
+        app: App::Bundle(app.into()),
+        output: opt(args, "--out").map(str::to_string),
+        volume: 1.0,
+        check: None,
+    };
+    let engine = Engine::start(vec![spec], Box::new(say));
+    let r = &engine.routes[0];
+    println!("waiting for {app} to play sound");
+    while r.heard.load(Relaxed) == 0 {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    println!("minute  volume  delay_ms  skipped  overloads  rebuilds  sound_s");
+    let mut first: Option<f64> = None;
+    let mut worst = 0f64;
+    for m in 1..=minutes {
+        let v = if m % 2 == 0 { 0.5 } else { 1.0 };
+        r.set_volume(v);
+        std::thread::sleep(Duration::from_secs(60));
+        let Some((s, d)) = r.io.lock().unwrap().clone() else {
+            println!("{m:>6}  not connected");
+            continue;
+        };
+        let (age, lead) = s.latency.load().unwrap_or_default();
+        let delay = (age + lead) * 1000.0;
+        worst = worst.max((delay - *first.get_or_insert(delay)).abs());
+        println!(
+            "{m:>6}  {:>5.0}%  {delay:>8.2}  {:>7}  {:>9}  {:>8}  {:>7.0}",
+            v * 100.0,
+            s.jumps.load(Relaxed),
+            s.overloads.load(Relaxed),
+            r.rebuilds.load(Relaxed),
+            r.heard.load(Relaxed) as f64 / d.rate
+        );
+    }
+    println!("RESULT: delay moved by at most {worst:.2} ms");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Silences a hum with the engine, then kills the engine with SIGKILL, over and over. A tap hears an app before it is
+/// muted, so software can't tell whether the hum is back on the speaker. A person has to listen.
+pub fn kill(args: &[String]) -> Res<ExitCode> {
+    let rounds: u32 = need(args, "--rounds")?.parse()?;
+    let player = helper(
+        &strings(&["tone", "--db", "-40", "--freq", "440"]),
+        Stdio::null(),
+    )?;
+    let pid = player.0.id();
+    wait_for_process(pid as i32)?;
+    println!(
+        "You should hear a quiet hum on {}",
+        hal::default_output()?.name
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    for n in 1..=rounds {
+        let mut engine = helper(
+            &strings(&["run", "--stats", &format!("{pid}=0")]),
+            Stdio::piped(),
+        )?;
+        // The first line of numbers comes a second after the engine has taken over.
+        let out = engine.0.stdout.take().ok_or("no output")?;
+        if BufReader::new(out).lines().next().is_none() {
+            return Err("the engine did not start".into());
+        }
+        println!("round {n} of {rounds}: silent now, killing the engine, the hum should return");
+        drop(engine); // SIGKILL
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    println!("finished. The hum stops now.");
+    Ok(ExitCode::SUCCESS)
+}

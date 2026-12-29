@@ -1,0 +1,432 @@
+//! Keeps each routed app connected to its output while apps, devices and sleep come and go. Runs outside the audio path.
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use objc2_core_audio::*;
+
+use crate::dsp::Gain;
+use crate::hal::{self, Aggregate, Device, Id, IoProc, IoStats, Listener, Process, Tap};
+use crate::rt::Snapshot;
+use crate::tone::Checker;
+
+const TICK: Duration = Duration::from_millis(250);
+/// Keep running this long after an app stops, so short pauses don't cost a restart.
+const LINGER: Duration = Duration::from_secs(2);
+/// No callbacks for this long means the route is stuck.
+const STUCK: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum App {
+    Pid(i32),
+    /// The app with this bundle id and its helpers, such as `com.google.Chrome.helper`.
+    Bundle(String),
+}
+
+impl App {
+    pub fn matches(&self, p: &Process) -> bool {
+        match self {
+            App::Pid(pid) => p.pid == *pid,
+            App::Bundle(b) => p
+                .bundle
+                .strip_prefix(b.as_str())
+                .is_some_and(|r| r.is_empty() || r.starts_with('.')),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RouteSpec {
+    pub app: App,
+    /// Output device UID. `None` follows the Mac's default. A missing device also falls back to the default.
+    pub output: Option<String>,
+    pub volume: f32,
+    /// For tests: the (frequency, amplitude) this app is known to play, checked just before output.
+    pub check: Option<(f64, f64)>,
+}
+
+/// Numbers a route shares with the audio thread and with observers. Survives rebuilds.
+#[derive(Default)]
+pub struct RouteShared {
+    volume: AtomicU32,
+    /// Frames of input that held any sound since the last start.
+    pub heard: AtomicU64,
+    pub clicks: AtomicU64,
+    pub dropouts: AtomicU64,
+    /// (host seconds, source sample) of the checked tone.
+    pub position: Snapshot,
+    pub rebuilds: AtomicU64,
+    pub io: Mutex<Option<(Arc<IoStats>, Device)>>,
+}
+
+impl RouteShared {
+    pub fn set_volume(&self, v: f32) {
+        self.volume.store(Gain::clamp(v).to_bits(), Relaxed);
+    }
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(Relaxed))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Wanted {
+    processes: Vec<Id>,
+    device: Device,
+}
+
+struct Live {
+    built_for: Wanted,
+    io: IoProc,
+    // Dropped after `io`, which uses it.
+    agg: Aggregate,
+    rate: f64,
+    running: bool,
+    last_count: u64,
+    last_progress: Instant,
+    _listeners: Vec<Listener>,
+}
+
+struct Route {
+    spec: RouteSpec,
+    shared: Arc<RouteShared>,
+    live: Option<Live>,
+    last_playing: Option<Instant>,
+    silent_since: Option<Instant>,
+    asked_permission: bool,
+    failures: u32,
+    retry_at: Instant,
+}
+
+pub enum Event {
+    Changed,
+    Stop,
+}
+
+/// What the engine reports. The caller decides how to show it.
+pub type Report = Box<dyn Fn(usize, &str) + Send>;
+
+pub struct Engine {
+    tx: Sender<Event>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    pub routes: Vec<Arc<RouteShared>>,
+}
+
+impl Engine {
+    pub fn start(specs: Vec<RouteSpec>, report: Report) -> Self {
+        let (tx, rx) = channel();
+        let mut routes: Vec<Route> = specs
+            .into_iter()
+            .map(|spec| {
+                let shared = Arc::new(RouteShared::default());
+                shared.set_volume(spec.volume);
+                Route {
+                    spec,
+                    shared,
+                    live: None,
+                    last_playing: None,
+                    silent_since: None,
+                    asked_permission: false,
+                    failures: 0,
+                    retry_at: Instant::now(),
+                }
+            })
+            .collect();
+        let shared = routes.iter().map(|r| r.shared.clone()).collect();
+        let wake = tx.clone();
+        let thread = std::thread::spawn(move || supervise(&mut routes, &rx, &wake, &report));
+        Self {
+            tx,
+            thread: Some(thread),
+            routes: shared,
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Event::Stop);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn waker(tx: &Sender<Event>) -> impl Fn() + Send + Sync + 'static {
+    let tx = tx.clone();
+    move || {
+        let _ = tx.send(Event::Changed);
+    }
+}
+
+fn supervise(routes: &mut [Route], rx: &Receiver<Event>, tx: &Sender<Event>, report: &Report) {
+    let _system: Vec<_> = [
+        kAudioHardwarePropertyDevices,
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioHardwarePropertyProcessObjectList,
+        kAudioHardwarePropertyServiceRestarted,
+    ]
+    .into_iter()
+    .filter_map(|p| Listener::system(p, waker(tx)).ok())
+    .collect();
+    loop {
+        let processes = hal::processes();
+        let devices = hal::output_devices();
+        let default = hal::default_output().ok();
+        for (i, r) in routes.iter_mut().enumerate() {
+            r.update(&processes, &devices, default.as_ref(), tx, &|m: &str| {
+                report(i, m)
+            });
+        }
+        match rx.recv_timeout(TICK) {
+            Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Event::Changed) => {
+                // Changes come in bursts. Take them all at once.
+                while let Ok(e) = rx.try_recv() {
+                    if matches!(e, Event::Stop) {
+                        return;
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+/// The chosen device if it is there, otherwise the default.
+fn pick_output<'a>(
+    wanted: Option<&str>,
+    all: &'a [Device],
+    default: Option<&'a Device>,
+) -> Option<&'a Device> {
+    wanted
+        .and_then(|u| all.iter().find(|d| d.uid == u))
+        .or(default)
+}
+
+impl Route {
+    fn update(
+        &mut self,
+        processes: &[Process],
+        devices: &[Device],
+        default: Option<&Device>,
+        tx: &Sender<Event>,
+        say: &dyn Fn(&str),
+    ) {
+        let now = Instant::now();
+        let mut mine: Vec<&Process> = processes
+            .iter()
+            .filter(|p| self.spec.app.matches(p))
+            .collect();
+        mine.sort_by_key(|p| p.id);
+        let output = pick_output(self.spec.output.as_deref(), devices, default);
+        let wanted = match output {
+            Some(d) if !mine.is_empty() => Wanted {
+                processes: mine.iter().map(|p| p.id).collect(),
+                device: d.clone(),
+            },
+            _ => {
+                if self.live.is_some() {
+                    say("app or device gone, waiting");
+                    self.drop_live();
+                }
+                return;
+            }
+        };
+        if mine.iter().any(|p| p.playing) {
+            self.last_playing = Some(now);
+        }
+        let should_run = self.last_playing.is_some_and(|t| now - t < LINGER);
+
+        let mut why = match &self.live {
+            None => Some("connecting"),
+            Some(l) if l.built_for.device != wanted.device => Some("output changed"),
+            Some(l) if l.built_for.processes != wanted.processes => Some("app processes changed"),
+            Some(l) if l.agg.rate().is_ok_and(|r| r != l.rate) => Some("sample rate changed"),
+            Some(_) => None,
+        };
+        if let Some(l) = &mut self.live {
+            let count = l.io.stats.callbacks.load(Relaxed);
+            if count != l.last_count || !l.running {
+                l.last_count = count;
+                l.last_progress = now;
+            } else if now - l.last_progress > STUCK {
+                why = Some("audio stopped, restarting");
+            }
+        }
+        if let Some(why) = why {
+            if now < self.retry_at {
+                return;
+            }
+            say(&format!(
+                "{why}: {} at {} Hz",
+                wanted.device.name, wanted.device.rate
+            ));
+            // Build the new route first. Its tap already mutes the app, so nothing slips out at full volume.
+            match self.build(wanted, tx) {
+                Ok(l) => {
+                    self.drop_live();
+                    *self.shared.io.lock().unwrap() =
+                        Some((l.io.stats.clone(), l.built_for.device.clone()));
+                    self.shared.rebuilds.fetch_add(1, Relaxed);
+                    self.live = Some(l);
+                }
+                Err(e) => return self.fail(&e, say),
+            }
+        }
+        let Some(l) = &mut self.live else { return };
+        if should_run != l.running {
+            if should_run {
+                self.shared.heard.store(0, Relaxed);
+                self.silent_since = Some(now);
+                if let Err(e) = l.io.start() {
+                    self.drop_live();
+                    return self.fail(&e, say);
+                }
+                l.last_progress = now;
+            } else {
+                l.io.stop();
+                self.silent_since = None;
+            }
+            l.running = should_run;
+            say(if should_run { "playing" } else { "idle" });
+        }
+        if l.running && l.io.stats.callbacks.load(Relaxed) > 0 {
+            self.failures = 0;
+        }
+        // Without permission a tap gives silence, not an error. Say so instead of staying quiet.
+        if self.shared.heard.load(Relaxed) > 0 {
+            self.silent_since = None;
+        } else if !self.asked_permission
+            && self
+                .silent_since
+                .is_some_and(|t| now - t > Duration::from_secs(5))
+        {
+            self.asked_permission = true;
+            say(
+                "only silence so far. If the app should be audible, run `volumutt-engine check` to test the permission",
+            );
+        }
+    }
+
+    fn drop_live(&mut self) {
+        *self.shared.io.lock().unwrap() = None;
+        self.live = None;
+    }
+
+    fn fail(&mut self, e: &hal::Error, say: &dyn Fn(&str)) {
+        self.failures += 1;
+        let wait = Duration::from_millis(250 << self.failures.min(5));
+        self.retry_at = Instant::now() + wait;
+        say(&format!("{e}, trying again in {} ms", wait.as_millis()));
+    }
+
+    fn build(&self, wanted: Wanted, tx: &Sender<Event>) -> hal::Result<Live> {
+        let tap = Tap::stereo(&wanted.processes, true)?;
+        let agg = Aggregate::new(&wanted.device, tap)?;
+        let rate = agg.rate()?;
+        let mut gain = Gain::new(rate, 20.0);
+        let shared = self.shared.clone();
+        let mut checker = self
+            .spec
+            .check
+            .map(|(f, a)| Checker::new(f, rate, a * f64::from(self.spec.volume), rate as u64));
+        let io = IoProc::new(agg.id, move |io| {
+            let (total, in_time) = (io.out_channels(), io.in_time);
+            let (input, ch) = io.tap_input();
+            if input.iter().any(|s| *s != 0.0) {
+                shared.heard.fetch_add((input.len() / ch) as u64, Relaxed);
+            }
+            gain.render(shared.volume(), input, ch, io.outputs(), total);
+            if let Some(c) = &mut checker
+                && let Some(o) = io.outputs().next()
+            {
+                let before = c.found;
+                c.feed(o.data.chunks_exact(o.channels).map(|f| f[0]));
+                shared
+                    .clicks
+                    .fetch_add(c.found.clicks - before.clicks, Relaxed);
+                shared
+                    .dropouts
+                    .fetch_add(c.found.dropout_samples - before.dropout_samples, Relaxed);
+                let half = o.data.len() as f64 / o.channels as f64 / 2.0 / rate;
+                shared
+                    .position
+                    .store(in_time + half, c.found.source_position);
+            }
+        })?;
+        let listeners = wanted
+            .processes
+            .iter()
+            .filter_map(|p| Listener::new(*p, kAudioProcessPropertyIsRunningOutput, waker(tx)).ok())
+            .chain(
+                Listener::new(
+                    wanted.device.id,
+                    kAudioDevicePropertyDeviceIsAlive,
+                    waker(tx),
+                )
+                .ok(),
+            )
+            .chain(
+                Listener::new(
+                    wanted.device.id,
+                    kAudioDevicePropertyNominalSampleRate,
+                    waker(tx),
+                )
+                .ok(),
+            )
+            .collect();
+        Ok(Live {
+            built_for: wanted,
+            io,
+            agg,
+            rate,
+            running: false,
+            last_count: 0,
+            last_progress: Instant::now(),
+            _listeners: listeners,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dev(uid: &str) -> Device {
+        Device {
+            id: 1,
+            uid: uid.into(),
+            name: uid.into(),
+            rate: 48_000.0,
+            out_channels: 2,
+            transport: String::new(),
+        }
+    }
+
+    #[test]
+    fn missing_device_falls_back_to_default_and_returns() {
+        let (a, b) = (dev("speakers"), dev("airpods"));
+        let both = [a.clone(), b.clone()];
+        assert_eq!(pick_output(Some("airpods"), &both, Some(&a)), Some(&b));
+        assert_eq!(pick_output(Some("airpods"), &both[..1], Some(&a)), Some(&a));
+        assert_eq!(pick_output(None, &both, Some(&a)), Some(&a));
+        assert_eq!(pick_output(Some("airpods"), &[], None), None);
+    }
+
+    #[test]
+    fn bundle_matches_helpers_only() {
+        let p = |b: &str| Process {
+            id: 1,
+            pid: 7,
+            bundle: b.into(),
+            playing: true,
+        };
+        let app = App::Bundle("com.google.Chrome".into());
+        assert!(
+            app.matches(&p("com.google.Chrome")) && app.matches(&p("com.google.Chrome.helper"))
+        );
+        assert!(!app.matches(&p("com.google.ChromeBeta")) && !app.matches(&p("")));
+    }
+}

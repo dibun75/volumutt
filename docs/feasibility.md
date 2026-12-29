@@ -3,7 +3,7 @@
 Question: can a Rust engine built on Core Audio process taps change one app's volume, or move it to another output, reliably
 enough to build a product on? This file holds the plan, written before the code, and then every result, good or bad.
 
-**Status: tests not run yet.**
+**Status: engine built, short trials clean. No go or stop yet: tests 1 to 5 still have to be run in full.**
 
 ## Rival check
 
@@ -35,7 +35,8 @@ no factor with 48,000, so a gap or repeat of any length below one second shifts 
 A separate checker process taps the engine's output on each device, so it sees what the engine handed to macOS. For every
 sample it tests the sine recurrence `x[n] = 2cos(w)x[n-1] - x[n-2]`:
 
-- **Click, gap or repeat:** the error exceeds 2% of the tone's amplitude. Errors within 10 ms count as one event.
+- **Click, gap or repeat:** the error exceeds 0.5% of the tone's amplitude. (First planned as 2%. Lowered
+  before any test run, because one lost sample at the top of the wave gives an error of only 0.85%.) Errors within 10 ms count as one event.
 - **Dropout:** the level falls below half for 1 ms or more.
 - **Clock drift:** the slope of the tone's phase against the host clock.
 - **Delay growth:** the same phase, compared between source and checker.
@@ -69,6 +70,40 @@ No captured audio is written to disk. Logs hold numbers only.
 - Test 4: a microphone (the Mac mini has none) and someone or something at the other end of the call.
 - Test 6: any AirPlay speaker or TV.
 
+## How to run
+
+Build with `scripts/build.sh`, then:
+
+| Test | Command | Needs a person? |
+|---|---|---|
+| 0 | `scripts/engine.sh check` | Once, to allow audio recording |
+| 1 | `scripts/test-soak.sh UID-A UID-B` (UIDs from `scripts/engine.sh devices`) | No |
+| 2 | `scripts/test-bluetooth.sh` | Yes, to disconnect and reconnect |
+| 3 | `scripts/test-sleep.sh` | Yes, for the administrator password |
+| 4 | `scripts/test-call.sh chrome` or `zoom`, once in a call | Yes |
+| 5 | `scripts/test-kill.sh` | Yes, to listen |
+
 ## Results
 
-None yet.
+Mac mini M4 Pro, macOS 27.3, 48 kHz.
+
+### 2026-12-29, short trials
+
+- **Test 0, permission: passed.** Started from a shell without the permission, macOS gave silence and no error, as expected.
+  The first version still muted the app and played that silence. The engine now captures its own quiet tone first, and
+  refuses to touch any app if it hears nothing.
+- **Test 1, one-minute trials: clean, but not the real test.** Two apps, speakers and monitor: 0 clicks, 0 dropouts,
+  0 skipped cycles, 0 overloads. Engine CPU 4 to 5% of one core (including the checks), memory 6 MB.
+- **The speakers and the monitor share one clock.** Over 55 s they ran 3.05 and 3.07 ppm from the Mac's own clock, so this
+  pair can't show drift. Test 1 needs a USB or Bluetooth output to count.
+- **Test 3, part: no hold on sleep.** With a routed app playing or idle, `pmset -g assertions` listed none for the engine.
+  Full sleep and wake rounds are still to do.
+- **Test 5, part: the audio service drops our tap's connections about 10 ms after `kill -9`** (one kill, from the system
+  log). A listener still has to confirm it: a tap hears an app before it is muted, so software can't tell whether the
+  sound is back on the speaker.
+- **Taps must be private.** In a trial with non-private taps, macOS kept all three after the engine was killed, with their
+  muting. The engine only makes private ones.
+- **One allocation on the audio thread,** in a trial, came from a lock in the test checker, not the engine. The lock is
+  gone, and the next trial counted 0.
+
+Tests 2, 4 and 6: not run yet.

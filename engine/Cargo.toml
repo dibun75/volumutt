@@ -1,0 +1,19 @@
+[package]
+name = "volumutt-engine"
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Per-app volume and routing for macOS, built on Core Audio process taps"
+
+[features]
+# Counts memory allocations made on the audio thread. Used by the tests and the soak run.
+rt-audit = []
+
+[dependencies]
+libc = "0.2"
+objc2 = "0.6"
+objc2-core-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-core-foundation = "0.3"
+objc2-foundation = "0.3"
