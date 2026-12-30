@@ -175,7 +175,9 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
   0 skipped cycles, 0 overloads, no rebuild, and no silent second after the first minute. The engine's delay stayed at
   40.00 ms by Core Audio's own timestamps. The AirPods ran in call mode (24 kHz, mono). Volume changed between 100% and 50%
   every minute. Arunav heard gaps in music picked up by the phone, but not in speech. Meet's noise suppression is the
-  likely cause; not yet confirmed by a comparison without the engine. Echo and distortion at the end: waiting for Arunav's
-  answers.
+  likely cause; not yet confirmed by a comparison without the engine. Whether speech was still clear at the end: waiting for
+  Arunav's answer.
+- **Test 4, echo check: no echo.** A separate short Meet call, both sides unmuted, AirPods on the desk by the Mac as its
+  microphone and output. Arunav spoke into the phone from another room and did not hear their own voice come back.
 
 Test 6: not run yet.
