@@ -3,7 +3,7 @@
 Question: can a Rust engine built on Core Audio process taps change one app's volume, or move it to another output, reliably
 enough to build a product on? This file holds the plan, written before the code, and then every result, good or bad.
 
-**Status: engine built, short trials clean. No go or stop yet: tests 1 to 5 still have to be run in full.**
+**Status: engine built, short trials clean. No go or stop yet: test 5 passed, tests 1 to 4 still have to be run in full.**
 
 ## Rival check
 
@@ -123,5 +123,10 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
   called it "no result": it wanted 10 s of sleep, but this Mac takes 13 s from dark screen to sleep. The limit is now 5 s.
 - **Third keyboard wake trial: passed.** The Mac slept 33 s, Bluetooth woke it, and Arunav confirmed it was a key press.
   The 20 rounds are unlocked.
+
+### 2026-12-30
+
+- **Test 5, kill during playback: passed, 20 of 20.** Arunav heard the hum stop and come back by itself every time on the
+  Mac mini speakers, with no restart (`scripts/test-kill.sh`).
 
 Tests 2, 4 and 6: not run yet.
