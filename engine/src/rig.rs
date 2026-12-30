@@ -68,15 +68,6 @@ fn ready() -> Res<bool> {
     Ok(ok)
 }
 
-/// Seconds the Mac has spent asleep since some fixed point. The host clock stops during sleep, the wall clock doesn't.
-fn asleep() -> f64 {
-    let wall = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64();
-    wall - hal::host_now()
-}
-
 pub fn recover(args: &[String]) -> Res<ExitCode> {
     let rounds: u32 = need(args, "--rounds")?.parse()?;
     let unplug = opt(args, "--unplug");
@@ -152,12 +143,12 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
                 away.is_some() && back.is_some()
             }
             None => {
-                let before = asleep();
+                let before = sleep_offset();
                 println!("\n{} round {n} of {rounds}: waiting for sleep", clock());
-                while asleep() - before < 0.5 {
+                while sleep_offset() - before < 0.5 {
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                let slept = asleep() - before;
+                let slept = sleep_offset() - before;
                 println!("{} awake after {slept:.0} s", clock());
                 let mut all = slept >= 5.0;
                 if !all {

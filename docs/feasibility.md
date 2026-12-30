@@ -128,5 +128,11 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
 
 - **Test 5, kill during playback: passed, 20 of 20.** Arunav heard the hum stop and come back by itself every time on the
   Mac mini speakers, with no restart (`scripts/test-kill.sh`).
+- **Test 3, sleep and wake on the Mac mini: 19 of 20 rounds counted and passed.** Sound came back by itself after all 20
+  wake-ups, within 1.4 s on the speakers and 2.8 s on the monitor (from the first moment awake to clean sound). Round 1 did not count: something woke
+  the Mac after 3 s, and a round needs at least 5 s of sleep. One more counted round is needed for a pass.
+- **Found in that run:** while the Mac fell asleep, the engine rebuilt its audio about once a second. No harm seen, but
+  wasteful. Restarts now slow down from 0.5 s to 8 s, and start afresh on wake. The run above used the old version, so a
+  short repeat has to confirm the new one.
 
 Tests 2, 4 and 6: not run yet.

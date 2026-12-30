@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use objc2_core_audio::*;
 
@@ -17,6 +17,8 @@ const TICK: Duration = Duration::from_millis(250);
 const LINGER: Duration = Duration::from_secs(2);
 /// No callbacks for this long means the route is stuck.
 const STUCK: Duration = Duration::from_secs(1);
+
+const RESTART: &str = "audio stopped, restarting";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum App {
@@ -170,7 +172,17 @@ fn supervise(routes: &mut [Route], rx: &Receiver<Event>, tx: &Sender<Event>, rep
     .into_iter()
     .filter_map(|p| Listener::system(p, waker(tx)).ok())
     .collect();
+    let mut offset = sleep_offset();
     loop {
+        // Just woke up: try again at once instead of sitting out a wait from before the sleep.
+        let now = sleep_offset();
+        if now - offset > 0.5 {
+            for r in routes.iter_mut() {
+                r.failures = 0;
+                r.retry_at = Instant::now();
+            }
+        }
+        offset = now;
         let processes = hal::processes();
         let devices = hal::output_devices();
         let default = hal::default_output().ok();
@@ -192,6 +204,20 @@ fn supervise(routes: &mut [Route], rx: &Receiver<Event>, tx: &Sender<Event>, rep
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
+}
+
+/// Wall clock minus host clock, in seconds. It grows by the time spent asleep, because the host clock stops then.
+pub fn sleep_offset() -> f64 {
+    let wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
+    wall - hal::host_now()
+}
+
+/// How long to wait before trying again after `failures` attempts in a row that led to no sound: 0.5 s up to 8 s.
+fn backoff(failures: u32) -> Duration {
+    Duration::from_millis(250 << failures.min(5))
 }
 
 /// The chosen device if it is there, otherwise the default.
@@ -252,12 +278,18 @@ impl Route {
                 l.last_count = count;
                 l.last_progress = now;
             } else if now - l.last_progress > STUCK {
-                why = Some("audio stopped, restarting");
+                why = Some(RESTART);
             }
         }
         if let Some(why) = why {
             if now < self.retry_at {
                 return;
+            }
+            // While the Mac falls asleep, audio stops and restarting can't help. Slow down until sound flows again. The
+            // clock used here stops during sleep, so the wait never grows with the time spent asleep.
+            if why == RESTART {
+                self.failures += 1;
+                self.retry_at = now + backoff(self.failures);
             }
             say(&format!(
                 "{why}: {} at {} Hz",
@@ -292,7 +324,8 @@ impl Route {
             l.running = should_run;
             say(if should_run { "playing" } else { "idle" });
         }
-        if l.running && l.io.stats.callbacks.load(Relaxed) > 0 {
+        // About half a second of sound, so a few stray callbacks don't count as recovery.
+        if l.running && l.io.stats.callbacks.load(Relaxed) > 50 {
             self.failures = 0;
         }
         // Without permission a tap gives silence, not an error. Say so instead of staying quiet.
@@ -317,7 +350,7 @@ impl Route {
 
     fn fail(&mut self, e: &hal::Error, say: &dyn Fn(&str)) {
         self.failures += 1;
-        let wait = Duration::from_millis(250 << self.failures.min(5));
+        let wait = backoff(self.failures);
         self.retry_at = Instant::now() + wait;
         say(&format!("{e}, trying again in {} ms", wait.as_millis()));
     }
@@ -413,6 +446,12 @@ mod tests {
         assert_eq!(pick_output(Some("airpods"), &both[..1], Some(&a)), Some(&a));
         assert_eq!(pick_output(None, &both, Some(&a)), Some(&a));
         assert_eq!(pick_output(Some("airpods"), &[], None), None);
+    }
+
+    #[test]
+    fn backoff_grows_and_stops_at_eight_seconds() {
+        let ms: Vec<_> = (1..=7).map(|n| backoff(n).as_millis()).collect();
+        assert_eq!(ms, [500, 1000, 2000, 4000, 8000, 8000, 8000]);
     }
 
     #[test]
