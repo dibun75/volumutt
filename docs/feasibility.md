@@ -151,5 +151,6 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
   Memory grew steadily, from 5,809 to 6,081 KB in 13 minutes. Over 7 hours that is about 9 MB, which would fail the
   1 MB limit. Cause: a small temporary object leaked each time the engine asked macOS for a name, four times a second.
   Fixed, with a test (`cargo test polling`): the old code grew by 164 KB in 2,000 rounds, the new one by 0.
+- **10-minute repeat with the fix: clean and flat.** Memory stayed between 5,761 and 5,841 KB, with no steady rise. 0 clicks, dropouts, skipped cycles or overloads on both outputs. Delay moved by less than 0.01 ms.
 
 Tests 2, 4 and 6: not run yet.
