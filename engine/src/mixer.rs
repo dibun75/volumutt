@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apps::{self, Owner};
 use crate::engine::{self, App, Engine, Hearing, Report, RouteShared, RouteSpec};
+use crate::hal::Listener;
 use crate::{dsp, hal};
 
 /// Keep a route this long after the user returns an app to normal, so a slider passing 100% doesn't interrupt it.
@@ -190,6 +191,11 @@ pub enum Command {
         uid: String,
         name: String,
     },
+    /// The highest volume for an output. Leave `to` out for no limit.
+    LimitOutput {
+        uid: String,
+        to: Option<f32>,
+    },
     HideOutput {
         uid: String,
         on: bool,
@@ -245,6 +251,16 @@ struct DeviceChoice {
     name: String,
     /// Left out of the menus. Apps already set to it keep playing there.
     hidden: bool,
+    /// The device's own volume is turned down whenever it goes above this.
+    max: Option<f32>,
+}
+
+/// The coarsest volume steps we expect from a headset: 16 for the whole range, and a little more to be sure.
+const STEP: f32 = 0.07;
+
+/// The new volume for a device that is above its limit. Never turns anything up.
+fn over_limit(volume: f32, max: f32) -> Option<f32> {
+    (volume > max + 0.001).then_some(max)
 }
 
 /// The sound of every app, saved under a name.
@@ -326,6 +342,9 @@ impl Settings {
             c.volume = dsp::clamp(c.volume);
             c.balance = balance(c.balance);
         }
+        for d in s.devices.values_mut() {
+            d.max = d.max.map(dsp::clamp);
+        }
         s.duck.level = dsp::clamp(s.duck.level);
         s
     }
@@ -390,6 +409,10 @@ struct State {
     default_uid: String,
     visible: bool,
     calls: Calls,
+    /// The own volume of each output that has one, by uid.
+    volumes: HashMap<String, f32>,
+    /// Tells us at once when a limited output changes its volume.
+    limits: HashMap<String, (hal::Id, Option<Listener>)>,
 }
 
 struct Inner {
@@ -413,6 +436,9 @@ struct OutputView<'a> {
     /// What macOS calls it.
     system_name: &'a str,
     hidden: bool,
+    /// Its own volume. Outputs without one can't be limited.
+    volume: Option<f32>,
+    max: Option<f32>,
 }
 
 #[derive(Serialize)]
@@ -548,6 +574,7 @@ impl Mixer {
                 }
             }
             Command::RenameOutput { uid, name } => s.device(&uid).name = name.trim().to_string(),
+            Command::LimitOutput { uid, to } => s.device(&uid).max = to.map(dsp::clamp),
             Command::HideOutput { uid, on } => s.device(&uid).hidden = on,
             Command::SaveScene { name } => s.settings.save_scene(&name),
             Command::UseScene { name } => s.settings.use_scene(&name),
@@ -564,6 +591,8 @@ impl Mixer {
         }
         s.changed = Some(Instant::now());
         s.sync_all(&self.inner);
+        drop(s);
+        self.wake();
     }
 
     /// The whole interface as JSON.
@@ -676,12 +705,63 @@ impl Drop for Mixer {
 }
 
 impl Inner {
+    /// Turns down outputs that are above the user's limit, and returns the volume of each output that has its own.
+    fn limit(&self, devices: &[hal::Device]) -> HashMap<String, f32> {
+        let limits: HashMap<String, f32> = {
+            let s = self.state.lock().unwrap();
+            let d = s.settings.devices.iter();
+            d.filter_map(|(uid, d)| Some((uid.clone(), d.max?)))
+                .collect()
+        };
+        let mut volumes = HashMap::new();
+        let mut watch = Vec::new();
+        for d in devices {
+            let Some(mut v) = hal::volume(d.id) else {
+                continue;
+            };
+            if let Some(max) = limits.get(&d.uid) {
+                watch.push((d.uid.clone(), d.id));
+                if let Some(lower) = over_limit(v, *max) {
+                    if let Err(e) = hal::set_volume(d.id, lower) {
+                        eprintln!("could not limit {}: {e}", d.name);
+                    }
+                    v = hal::volume(d.id).unwrap_or(lower);
+                    // Headsets with coarse steps may round up. Go one step lower, or we would try for ever.
+                    if over_limit(v, *max).is_some() {
+                        let _ = hal::set_volume(d.id, max - STEP);
+                        v = hal::volume(d.id).unwrap_or(lower);
+                    }
+                }
+            }
+            volumes.insert(d.uid.clone(), v);
+        }
+        let mut s = self.state.lock().unwrap();
+        let old = std::mem::take(&mut s.limits);
+        s.limits = watch
+            .into_iter()
+            .filter(|w| !old.get(&w.0).is_some_and(|o| o.0 == w.1))
+            .map(|(uid, id)| {
+                // This runs on the mixer's own thread, which sleeps between looks.
+                let me = std::thread::current();
+                (uid, (id, Listener::volume(id, move || me.unpark()).ok()))
+            })
+            .collect();
+        for (uid, l) in old {
+            if limits.contains_key(&uid) && devices.iter().any(|d| d.id == l.0) {
+                s.limits.entry(uid).or_insert(l);
+            }
+        }
+        volumes
+    }
+
     /// Looks at what is running and updates routes. Returns whether the interface is on screen.
     fn refresh(&self) -> bool {
         // Ask macOS before taking the lock, because the interface waits for it.
         let processes = hal::processes();
         apps::forget_all_but(&processes);
-        let mut outputs: Vec<Output> = hal::output_devices()
+        let devices = hal::output_devices();
+        let volumes = self.limit(&devices);
+        let mut outputs: Vec<Output> = devices
             .into_iter()
             .map(|d| Output {
                 uid: d.uid,
@@ -737,6 +817,7 @@ impl Inner {
         }
         s.rows = now;
         s.outputs = outputs;
+        s.volumes = volumes;
         s.default_uid = default;
         s.sync_all(self);
         let trusted = self.hearing.trusted.load(Relaxed);
@@ -787,6 +868,8 @@ impl State {
                 .unwrap_or(system),
             system_name: system,
             hidden: d.is_some_and(|d| d.hidden),
+            volume: self.volumes.get(&o.uid).copied(),
+            max: d.and_then(|d| d.max),
         }
     }
 
@@ -1045,6 +1128,13 @@ mod tests {
         assert_eq!(s.show(&out("gone", "BT-300")).name, "Kitchen");
         s.device("a").name.clear();
         assert_eq!(s.show(&out("a", "x")).name, "LG HDR 4K");
+    }
+
+    #[test]
+    fn a_limit_only_turns_down() {
+        assert_eq!(over_limit(0.8, 0.5), Some(0.5));
+        assert_eq!(over_limit(0.5, 0.5), None);
+        assert_eq!(over_limit(0.1, 0.5), None);
     }
 
     #[test]

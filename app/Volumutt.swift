@@ -9,6 +9,8 @@ struct Output: Decodable, Equatable, Identifiable {
     let name: String
     var systemName: String? = nil
     var hidden: Bool? = false
+    var volume: Float? = nil
+    var max: Float? = nil
     var id: String { uid }
 }
 
@@ -602,6 +604,11 @@ struct OutputsPage: View {
                                 name = o.name
                                 renaming = o
                             }
+                            if o.volume != nil {
+                                Toggle("Limit the volume", isOn: Binding(
+                                    get: { o.max != nil },
+                                    set: { limit(o, $0 ? Swift.max(o.volume ?? 1, 0.1) : nil) }))
+                            }
                             Toggle("Hide from menus", isOn: Binding(
                                 get: { o.hidden == true },
                                 set: { mixer.command("hide_output", ["uid": o.uid, "on": $0]) }))
@@ -612,6 +619,15 @@ struct OutputsPage: View {
                         .accessibilityLabel("More for \(o.name)")
                     }
                     if let s = o.systemName, s != o.name { Text(s).font(.caption).foregroundStyle(.secondary) }
+                    if let m = o.max {
+                        HStack {
+                            Text("Never above").font(.caption)
+                            Slider(value: Binding(get: { m }, set: { limit(o, $0) }), in: 0.05...1)
+                                .controlSize(.small).frame(width: 180)
+                                .accessibilityLabel("Highest volume of \(o.name)")
+                            Text("\(Int((m * 100).rounded()))%").font(.caption).monospacedDigit()
+                        }
+                    }
                     let apps = view.playing(on: o).map(\.name)
                     Text(apps.isEmpty ? "Nothing is playing here" : "Playing: " + apps.joined(separator: ", "))
                         .font(.caption).foregroundStyle(.secondary)
@@ -631,6 +647,13 @@ struct OutputsPage: View {
             }
         Divider()
         OrderSetting(mixer: mixer)
+    }
+}
+
+extension OutputsPage {
+    /// `nil` takes the limit away.
+    private func limit(_ o: Output, _ to: Float?) {
+        mixer.command("limit_output", to.map { ["uid": o.uid, "to": $0] } ?? ["uid": o.uid])
     }
 }
 

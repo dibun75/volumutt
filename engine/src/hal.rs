@@ -116,9 +116,11 @@ fn get_string(id: Id, sel: u32) -> Result<String> {
     }))
 }
 
-fn set_u32(id: Id, sel: u32, value: u32) -> Result<()> {
-    let a = addr(sel, kAudioObjectPropertyScopeGlobal);
-    // SAFETY: `value` is a live u32 and the size matches.
+/// Sets a plain 4-byte value.
+fn set<T: Copy>(id: Id, sel: u32, scope: u32, value: T) -> Result<()> {
+    const { assert!(size_of::<T>() == 4) };
+    let a = addr(sel, scope);
+    // SAFETY: `value` is alive during the call and the size matches.
     let r = unsafe {
         AudioObjectSetPropertyData(
             id,
@@ -200,6 +202,31 @@ pub fn default_output() -> Result<Device> {
     )?)
 }
 
+/// `kAudioHardwareServiceDeviceProperty_VirtualMainVolume`: the volume that the Mac's volume keys change.
+const MAIN_VOLUME: u32 = u32::from_be_bytes(*b"vmvc");
+
+/// The device's own volume from 0 to 1. `None` when it has none that can be set, like most monitors.
+pub fn volume(id: Id) -> Option<f32> {
+    let a = addr(MAIN_VOLUME, kAudioObjectPropertyScopeOutput);
+    let mut can = 0u8;
+    // SAFETY: both pointers are valid for the call, and `can` has the size of a macOS Boolean.
+    let r =
+        unsafe { AudioObjectIsPropertySettable(id, NonNull::from(&a), NonNull::from(&mut can)) };
+    if r != 0 || can == 0 {
+        return None;
+    }
+    get(id, MAIN_VOLUME, kAudioObjectPropertyScopeOutput).ok()
+}
+
+pub fn set_volume(id: Id, volume: f32) -> Result<()> {
+    set(
+        id,
+        MAIN_VOLUME,
+        kAudioObjectPropertyScopeOutput,
+        crate::dsp::clamp(volume),
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct Process {
     pub id: Id,
@@ -229,7 +256,12 @@ pub fn processes() -> Vec<Process> {
 
 /// Tells macOS that sound running in this process must not keep the Mac awake. The app that is playing still does.
 pub fn allow_sleep() -> Result<()> {
-    set_u32(SYSTEM, kAudioHardwarePropertySleepingIsAllowed, 1)
+    set(
+        SYSTEM,
+        kAudioHardwarePropertySleepingIsAllowed,
+        kAudioObjectPropertyScopeGlobal,
+        1u32,
+    )
 }
 
 // --- Change notifications -----------------------------------------------------------------------------------------
@@ -257,7 +289,16 @@ unsafe extern "C-unwind" fn on_change(
 
 impl Listener {
     pub fn new(id: Id, sel: u32, f: impl Fn() + Send + Sync + 'static) -> Result<Self> {
-        let a = addr(sel, kAudioObjectPropertyScopeGlobal);
+        Self::scoped(id, sel, kAudioObjectPropertyScopeGlobal, f)
+    }
+
+    /// Calls `f` when the device's own volume changes.
+    pub fn volume(id: Id, f: impl Fn() + Send + Sync + 'static) -> Result<Self> {
+        Self::scoped(id, MAIN_VOLUME, kAudioObjectPropertyScopeOutput, f)
+    }
+
+    fn scoped(id: Id, sel: u32, scope: u32, f: impl Fn() + Send + Sync + 'static) -> Result<Self> {
+        let a = addr(sel, scope);
         let ctx: &'static ListenerFn = Box::leak(Box::new(Box::new(f) as ListenerFn));
         // SAFETY: `ctx` is never freed.
         let r = unsafe {
