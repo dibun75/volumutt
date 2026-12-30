@@ -171,5 +171,11 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
 - **Test 3 on the Mac mini: passed.** In all, 23 wake-ups and no failure: sound returned by itself every time, within 1.4 s
   on the speakers and 2.8 s on the monitor. 21 of them followed a real sleep and count (19 on the first version, 2 on the
   improved one). The other 2 slept under 5 s. The MacBook Pro, with the lid closed, is still to do.
+- **Test 4, Google Meet in Chrome, AirPods as microphone and output, 30 minutes: numbers clean, listening results open.**
+  0 skipped cycles, 0 overloads, no rebuild, and no silent second after the first minute. The engine's delay stayed at
+  40.00 ms by Core Audio's own timestamps. The AirPods ran in call mode (24 kHz, mono). Volume changed between 100% and 50%
+  every minute. Arunav heard gaps in music picked up by the phone, but not in speech. Meet's noise suppression is the
+  likely cause; not yet confirmed by a comparison without the engine. Echo and distortion at the end: waiting for Arunav's
+  answers.
 
-Tests 4 and 6: not run yet.
+Test 6: not run yet.
