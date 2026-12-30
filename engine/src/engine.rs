@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use objc2_core_audio::*;
 
 use crate::apps;
-use crate::dsp::Gain;
+use crate::dsp::{self, Chain, Sound};
 use crate::hal::{self, Aggregate, Device, Id, IoProc, IoStats, Listener, Process, Tap};
 use crate::rt::Snapshot;
 use crate::tone::Checker;
@@ -76,6 +76,7 @@ pub struct RouteSpec {
 #[derive(Default)]
 pub struct RouteShared {
     volume: AtomicU32,
+    balance: AtomicU32,
     /// Loudest input sample since the last [`take_peak`](Self::take_peak).
     peak: AtomicU32,
     /// Frames of input that held any sound since the last start.
@@ -90,10 +91,19 @@ pub struct RouteShared {
 
 impl RouteShared {
     pub fn set_volume(&self, v: f32) {
-        self.volume.store(Gain::clamp(v).to_bits(), Relaxed);
+        self.volume.store(dsp::clamp(v).to_bits(), Relaxed);
     }
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Relaxed))
+    }
+    pub fn set_balance(&self, b: f32) {
+        self.balance.store(b.to_bits(), Relaxed);
+    }
+    pub fn sound(&self) -> Sound {
+        Sound {
+            volume: self.volume(),
+            balance: f32::from_bits(self.balance.load(Relaxed)),
+        }
     }
     pub fn take_peak(&self) -> f32 {
         f32::from_bits(self.peak.swap(0, Relaxed))
@@ -520,7 +530,7 @@ impl Route {
         let tap = Tap::stereo(&wanted.processes, control)?;
         let agg = Aggregate::new(&wanted.device, tap)?;
         let rate = agg.rate()?;
-        let mut gain = Gain::new(rate, 20.0);
+        let mut chain = Chain::new(rate);
         let shared = self.shared.clone();
         let mut checker = self
             .spec
@@ -539,7 +549,7 @@ impl Route {
                 io.outputs().for_each(|o| o.data.fill(0.0));
                 return;
             }
-            gain.render(shared.volume(), input, ch, io.outputs(), total);
+            chain.render(shared.sound(), input, ch, io.outputs(), total);
             if let Some(c) = &mut checker
                 && let Some(o) = io.outputs().next()
             {

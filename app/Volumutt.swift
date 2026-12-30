@@ -20,6 +20,7 @@ struct AppRow: Decodable, Equatable, Identifiable {
     let playing: Bool
     var volume: Float
     var muted: Bool
+    var balance: Float? = 0
     var pinned: Bool? = false
     var ignored: Bool? = false
     let output: Output?
@@ -241,6 +242,7 @@ struct LevelMeter: View {
 struct AppRowView: View {
     let app: AppRow
     @ObservedObject var mixer: Mixer
+    @State private var showsMore = false
 
     private var outputLabel: String {
         guard let o = app.output else { return "Default output" }
@@ -287,6 +289,7 @@ struct AppRowView: View {
                         .frame(width: 36, alignment: .trailing)
                 }
                 LevelMeter(level: app.level)
+                if showsMore || (app.balance ?? 0) != 0 { BalanceSlider(app: app, mixer: mixer) }
                 if let o = app.output, app.outputMissing {
                     Text("\(o.name) not connected. Using \(standIn) until it returns.")
                         .font(.caption).foregroundStyle(.orange)
@@ -299,6 +302,7 @@ struct AppRowView: View {
 
     private var moreMenu: some View {
         Menu {
+            Toggle("Show balance", isOn: $showsMore)
             Toggle("Pin to the top", isOn: Binding(
                 get: { app.pinned == true }, set: { mixer.command("pin", ["app": app.id, "on": $0]) }))
             Button("Ignore this app") { mixer.command("ignore", ["app": app.id, "on": true]) }
@@ -328,6 +332,22 @@ struct AppRowView: View {
 
     private func choice(_ name: String, _ uid: String?) -> some View {
         Toggle(name, isOn: Binding(get: { app.output?.uid == uid }, set: { _ in mixer.setOutput(app, uid) }))
+    }
+}
+
+struct BalanceSlider: View {
+    let app: AppRow
+    @ObservedObject var mixer: Mixer
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("L").font(.caption).foregroundStyle(.secondary)
+            Slider(value: Binding(get: { app.balance ?? 0 },
+                                  set: { mixer.command("balance", ["app": app.id, "to": $0]) }), in: -1...1)
+                .controlSize(.mini)
+                .accessibilityLabel("Left-right balance of \(app.name)")
+            Text("R").font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 

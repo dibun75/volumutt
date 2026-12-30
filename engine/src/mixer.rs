@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apps::{self, Owner};
 use crate::engine::{self, App, Engine, Hearing, Report, RouteShared, RouteSpec};
-use crate::hal;
+use crate::{dsp, hal};
 
 /// Keep a route this long after the user returns an app to normal, so a slider passing 100% doesn't interrupt it.
 const LET_GO: Duration = Duration::from_secs(5);
@@ -60,6 +60,8 @@ pub struct Choice {
     /// Slider position from 0 to 1.
     pub volume: f32,
     pub muted: bool,
+    /// -1 is only left, 1 only right.
+    pub balance: f32,
     /// `None` follows the Mac's default output.
     pub output: Option<Output>,
     /// Bundle ids this app was seen playing from.
@@ -76,11 +78,21 @@ impl Default for Choice {
             name: String::new(),
             volume: 1.0,
             muted: false,
+            balance: 0.0,
             output: None,
             bundles: BTreeSet::new(),
             pinned: false,
             ignored: false,
         }
+    }
+}
+
+/// Close to the middle is the middle, so a hand-moved slider can get back to it.
+fn balance(b: f32) -> f32 {
+    if b.is_nan() || b.abs() < 0.04 {
+        0.0
+    } else {
+        b.clamp(-1.0, 1.0)
     }
 }
 
@@ -110,7 +122,7 @@ impl Choice {
 
     /// Nothing changed, so macOS can play the app by itself.
     fn is_plain(&self) -> bool {
-        self.volume >= 1.0 && !self.muted && self.output.is_none()
+        self.volume >= 1.0 && !self.muted && self.balance == 0.0 && self.output.is_none()
     }
 
     /// Nothing worth saving.
@@ -154,6 +166,10 @@ pub enum Command {
     /// Which outputs to try, best first, while an app's own output is missing. Empty means the default.
     Order {
         uids: Vec<String>,
+    },
+    Balance {
+        app: String,
+        to: f32,
     },
     Pin {
         app: String,
@@ -307,9 +323,10 @@ impl Settings {
         });
         let scenes = s.scenes.iter_mut().flat_map(|x| x.apps.values_mut());
         for c in s.apps.values_mut().chain(scenes) {
-            c.volume = crate::dsp::Gain::clamp(c.volume);
+            c.volume = dsp::clamp(c.volume);
+            c.balance = balance(c.balance);
         }
-        s.duck.level = crate::dsp::Gain::clamp(s.duck.level);
+        s.duck.level = dsp::clamp(s.duck.level);
         s
     }
 
@@ -408,6 +425,7 @@ struct AppView<'a> {
     playing: bool,
     volume: f32,
     muted: bool,
+    balance: f32,
     pinned: bool,
     ignored: bool,
     output: Option<OutputView<'a>>,
@@ -482,7 +500,7 @@ impl Mixer {
     }
 
     pub fn set_volume(&self, app: &str, volume: f32) {
-        self.change(app, |c| c.volume = crate::dsp::Gain::clamp(volume));
+        self.change(app, |c| c.volume = dsp::clamp(volume));
     }
 
     pub fn set_muted(&self, app: &str, muted: bool) {
@@ -512,10 +530,11 @@ impl Mixer {
         match c {
             Command::Duck(d) => {
                 s.settings.duck = Duck {
-                    level: crate::dsp::Gain::clamp(d.level),
+                    level: dsp::clamp(d.level),
                     ..d
                 }
             }
+            Command::Balance { app, to } => s.choice(&app).balance = balance(to),
             Command::Pin { app, on } => s.choice(&app).pinned = on,
             Command::Ignore { app, on } => s.choice(&app).ignored = on,
             Command::ResetApp { app } => {
@@ -576,6 +595,7 @@ impl Mixer {
                     playing: r.playing,
                     volume: c.volume,
                     muted: c.muted,
+                    balance: c.balance,
                     pinned: c.pinned,
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
@@ -599,6 +619,7 @@ impl Mixer {
                     playing: false,
                     volume: c.volume,
                     muted: c.muted,
+                    balance: c.balance,
                     pinned: c.pinned,
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
@@ -841,6 +862,7 @@ impl State {
         if fresh {
             self.next_id += 1;
         }
+        slot.shared.set_balance(choice.balance);
         if fresh
             || slot.need != need
             || slot.output != output
@@ -908,6 +930,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ half a fi");
         std::fs::write(&p, r#"{"apps":{"a":{"volume":7}}}"#).unwrap();
         assert_eq!(Settings::load(&p).apps["a"].volume, 1.0);
+        assert_eq!(
+            [0.03, -0.5, 4.0, f32::NAN].map(balance),
+            [0.0, -0.5, 1.0, 0.0]
+        );
         std::fs::remove_file(p).unwrap();
         std::fs::remove_file(aside).unwrap();
     }
