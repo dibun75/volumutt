@@ -3,7 +3,7 @@
 Question: can a Rust engine built on Core Audio process taps change one app's volume, or move it to another output, reliably
 enough to build a product on? This file holds the plan, written before the code, and then every result, good or bad.
 
-**Status: engine built, short trials clean. No go or stop yet: test 5 passed, tests 1 to 4 still have to be run in full.**
+**Status: engine built, short trials clean. No go or stop yet: tests 2 and 5 passed, tests 1, 3 and 4 still have to be finished.**
 
 ## Rival check
 
@@ -162,5 +162,8 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
   nothing to carry. The player now follows the default output, as ordinary apps do. Checked by moving the default output
   to the monitor and back: sound continued by itself both times, with gaps of 51 and 35 ms while the player moved.
 - Arunav set this test to 10 rounds instead of 20.
+- **Test 2, AirPods, third try: passed, 10 of 10,** counting only rounds where macOS listed the AirPods as not connected.
+  In the last round the sound moved to the speakers after 0.2 s and was back in the AirPods 0.5 s after they reappeared.
+  The system's Bluetooth log shows a disconnect for each of the 10 rounds.
 
-Tests 4 and 6: not run yet. Test 2 has to be repeated.
+Tests 4 and 6: not run yet.
