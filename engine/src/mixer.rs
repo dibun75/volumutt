@@ -22,6 +22,7 @@ const LET_GO: Duration = Duration::from_secs(5);
 const CALL_OVER: Duration = Duration::from_secs(3);
 /// FaceTime and iPhone calls run in this system service, which belongs to no app.
 const FACETIME: &str = "com.apple.avconferenced";
+const APPS_CHANGED: u32 = objc2_core_audio::kAudioHardwarePropertyProcessObjectList;
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -249,6 +250,11 @@ pub enum Command {
     MuteMic {
         on: Option<bool>,
     },
+    /// The volume of an output without one of its own. Leave `to` out to stop.
+    OutputVolume {
+        uid: String,
+        to: Option<f32>,
+    },
     /// `text` is what the file says.
     ImportCorrection {
         uid: String,
@@ -322,6 +328,8 @@ struct DeviceChoice {
     /// For every app that plays here.
     eq: Bands,
     correction: Option<Correction>,
+    /// A volume for an output that has none of its own, like most monitors. We turn down each app that plays there.
+    soft: Option<f32>,
 }
 
 /// Evens out the sound of one headphone model. Read from a file the user picks.
@@ -434,6 +442,7 @@ impl Settings {
         for d in s.devices.values_mut() {
             d.max = d.max.map(dsp::clamp);
             d.eq = d.eq.clamped();
+            d.soft = d.soft.map(dsp::clamp);
         }
         s.duck.level = dsp::clamp(s.duck.level);
         s
@@ -546,6 +555,7 @@ struct OutputView<'a> {
     eq: Bands,
     /// Name of the headphone correction, and whether it is on.
     correction: Option<(&'a str, bool)>,
+    soft: Option<f32>,
 }
 
 #[derive(Serialize)]
@@ -623,6 +633,9 @@ impl Mixer {
         }
         let i = inner.clone();
         let thread = std::thread::spawn(move || {
+            // Look at once when an app opens its audio, so it gets its volume as early as we can.
+            let me = std::thread::current();
+            let _apps = Listener::system(APPS_CHANGED, move || me.unpark());
             while !i.stop.load(Relaxed) {
                 let visible = i.refresh();
                 std::thread::park_timeout(Duration::from_millis(if visible { 250 } else { 1000 }));
@@ -709,6 +722,7 @@ impl Mixer {
                 s.settings.mic.muted = on.unwrap_or(!s.settings.mic.muted);
                 s.mics();
             }
+            Command::OutputVolume { uid, to } => s.device(&uid).soft = to.map(dsp::clamp),
             Command::ImportCorrection { uid, name, text } => {
                 let filters = eq::read_correction(&text)?;
                 s.device(&uid).correction = Some(Correction {
@@ -1079,6 +1093,7 @@ impl State {
             correction: d
                 .and_then(|d| d.correction.as_ref())
                 .map(|c| (&*c.name, c.on)),
+            soft: d.and_then(|d| d.soft),
         }
     }
 
@@ -1190,9 +1205,13 @@ impl State {
         let boost = c.boost && d.is_none_or(|d| d.max.is_none());
         let most = if boost { dsp::MAX_BOOST } else { 1.0 };
         let bands = [Some(&c.eq), d.map(|d| &d.eq)];
+        let soft = d
+            .and_then(|d| d.soft)
+            .filter(|_| !self.volumes.contains_key(uid))
+            .map_or(1.0, |v| v * v);
         let correction = d.and_then(|d| d.correction.as_ref()).filter(|c| c.on);
         Shape {
-            gain: c.gain().min(most) * duck,
+            gain: c.gain().min(most) * duck * soft,
             balance: c.balance,
             boost,
             even: c.even,
@@ -1453,6 +1472,12 @@ mod tests {
         assert!(!both.is_plain());
         s.device("a").eq.on = false;
         assert_eq!(count(&s, &plain, "a"), 0);
+        // So does a volume for a monitor that has none. Once the monitor has its own, that one counts.
+        s.device("c").soft = Some(0.5);
+        assert_eq!(s.shape(&plain, "c", 1.0).gain, 0.25);
+        assert_eq!(s.shape(&plain, "a", 1.0).gain, 1.0);
+        s.volumes.insert("c".into(), 0.8);
+        assert_eq!(s.shape(&plain, "c", 1.0).gain, 1.0);
         // A headphone correction works the same way.
         s.device("b").correction = Some(Correction {
             name: "HD 600".into(),

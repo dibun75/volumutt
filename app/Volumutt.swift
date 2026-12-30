@@ -14,6 +14,8 @@ struct Output: Decodable, Equatable, Identifiable {
     var max: Float? = nil
     var eq: Bands? = nil
     var correction: Correction? = nil
+    /// Our own volume, for an output that has none.
+    var soft: Float? = nil
     var id: String { uid }
 }
 
@@ -113,6 +115,7 @@ final class Mixer: ObservableObject {
     @Published var problem: String?
     private var engine: OpaquePointer?
     private var timer: Timer?
+    private var beforeMute: [String: Float] = [:]
     /// The parts of the interface on screen: the menu bar panel, the window or both.
     private var showing: Set<String> = []
 
@@ -255,6 +258,25 @@ final class Mixer: ObservableObject {
         // AutoEq names its files after the headphones, followed by the kind of file.
         let name = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: " ParametricEQ", with: "")
         command("import_correction", ["uid": o.uid, "name": name, "text": text])
+    }
+
+    func setSoft(_ uid: String, _ to: Float?) {
+        command("output_volume", to.map { ["uid": uid, "to": $0] } ?? ["uid": uid])
+    }
+
+    /// One press of a volume key. Only for a default output that has no volume of its own.
+    func key(_ k: VolumeKeys.Key) {
+        refresh()
+        guard let o = view.outputs.first(where: { $0.uid == view.defaultOutput }), o.volume == nil, let v = o.soft
+        else { return }
+        switch k {
+        case .up: setSoft(o.uid, min(v + 1 / 16, 1))
+        case .down: setSoft(o.uid, max(v - 1 / 16, 0))
+        case .mute:
+            // The volume from before the mute, or a careful one.
+            if v > 0 { beforeMute[o.uid] = v }
+            setSoft(o.uid, v > 0 ? 0 : beforeMute[o.uid] ?? 0.25)
+        }
     }
 
     func toggleMic() { command("mute_mic") }
@@ -740,6 +762,10 @@ struct OutputsPage: View {
                             Toggle("Show equaliser", isOn: Binding(
                                 get: { eqOpen.contains(o.uid) },
                                 set: { if $0 { eqOpen.insert(o.uid) } else { eqOpen.remove(o.uid) } }))
+                            if o.volume == nil {
+                                Toggle("Add a volume slider", isOn: Binding(
+                                    get: { o.soft != nil }, set: { mixer.setSoft(o.uid, $0 ? 1 : nil) }))
+                            }
                             Button("Import headphone correction…") { mixer.importCorrection(o) }
                             Toggle("Hide from menus", isOn: Binding(
                                 get: { o.hidden == true },
@@ -753,6 +779,19 @@ struct OutputsPage: View {
                     if let s = o.systemName, s != o.name { Text(s).font(.caption).foregroundStyle(.secondary) }
                     if eqOpen.contains(o.uid) {
                         BandsView(bands: o.eq ?? Bands()) { mixer.setBands(output: o.uid, $0) }
+                    }
+                    if o.volume == nil, let v = o.soft {
+                        HStack {
+                            Text("Volume").font(.caption)
+                            Slider(value: Binding(get: { v }, set: { mixer.setSoft(o.uid, $0) }), in: 0...1)
+                                .controlSize(.small).frame(width: 180)
+                                .accessibilityLabel("Volume of \(o.name)")
+                            Text("\(Int((v * 100).rounded()))%").font(.caption).monospacedDigit()
+                        }
+                        VolumeKeysToggle()
+                        Text("Works on apps, not on macOS alert sounds or ignored apps. An app can be loud for a moment when it first plays.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let c = o.correction {
                         HStack {
@@ -1002,6 +1041,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Shortcuts.shared.start { Self.mixer.perform($0) }
+        VolumeKeys.shared.start { Self.mixer.key($0) }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
