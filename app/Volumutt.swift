@@ -279,6 +279,12 @@ final class Mixer: ObservableObject {
         }
     }
 
+    /// A fresh view, also while nothing is on screen.
+    func now() -> MixerView {
+        refresh()
+        return view
+    }
+
     func toggleMic() { command("mute_mic") }
 
     func useScene(_ name: String) { command("use_scene", ["name": name]) }
@@ -984,6 +990,7 @@ struct SettingsPage: View {
     var body: some View {
         LoginToggle()
         DuckSetting(mixer: mixer)
+        AutoPauseSetting()
         ShortcutSettings()
         Button("Reset all apps…") { asking = true }
             .confirmationDialog("Put every app back to full volume on the default output?", isPresented: $asking) {
@@ -1041,6 +1048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Shortcuts.shared.start { Self.mixer.perform($0) }
+        AutoPause.shared.start { Self.mixer.now() }
         VolumeKeys.shared.start { Self.mixer.key($0) }
     }
 

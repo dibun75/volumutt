@@ -43,6 +43,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleURLName</key><string>dev.volumutt.app</string>
 <key>CFBundleURLSchemes</key><array><string>volumutt</string></array>
 </dict></array>
+<key>NSAppleEventsUsageDescription</key><string>Volumutt pauses Music and Spotify during a call and lets them play on afterwards.</string>
 <key>NSAudioCaptureUsageDescription</key><string>Volumutt needs to hear each app to change its volume or send it to another speaker. Sound never leaves this Mac.</string>
 </dict></plist>
 P
