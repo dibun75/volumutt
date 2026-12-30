@@ -62,6 +62,8 @@ pub struct Choice {
     pub muted: bool,
     /// `None` follows the Mac's default output.
     pub output: Option<Output>,
+    /// Bundle ids this app was seen playing from.
+    pub bundles: BTreeSet<String>,
 }
 
 impl Default for Choice {
@@ -71,8 +73,17 @@ impl Default for Choice {
             volume: 1.0,
             muted: false,
             output: None,
+            bundles: BTreeSet::new(),
         }
     }
+}
+
+/// Only ids of the app itself. Safari plays from a system service that other apps use too, and silencing that would silence
+/// them all.
+fn is_own_bundle(app: &str, bundle: &str) -> bool {
+    bundle
+        .strip_prefix(app)
+        .is_some_and(|r| r.is_empty() || r.starts_with('.'))
 }
 
 impl Choice {
@@ -215,6 +226,7 @@ struct Row {
     owner: Arc<Owner>,
     playing: bool,
     recording: bool,
+    bundles: BTreeSet<String>,
 }
 
 struct Slot {
@@ -223,6 +235,7 @@ struct Slot {
     need: Need,
     output: Option<String>,
     fallback: Vec<String>,
+    hush: Vec<String>,
     plain_since: Option<Instant>,
 }
 
@@ -497,7 +510,11 @@ impl Inner {
                     owner,
                     playing: false,
                     recording: false,
+                    bundles: BTreeSet::new(),
                 });
+                if p.playing && is_own_bundle(&row.owner.id, &p.bundle) {
+                    row.bundles.insert(p.bundle.clone());
+                }
                 row.playing |= p.playing;
                 row.recording |= p.recording;
             }
@@ -519,6 +536,17 @@ impl Inner {
         now.retain(|id, r| {
             r.playing || s.rows.contains_key(id) || s.settings.apps.contains_key(id)
         });
+        let mut learned = false;
+        for (id, r) in &now {
+            if let Some(c) = s.settings.apps.get_mut(id) {
+                let before = c.bundles.len();
+                c.bundles.extend(r.bundles.iter().cloned());
+                learned |= c.bundles.len() > before;
+            }
+        }
+        if learned {
+            s.changed = Some(Instant::now());
+        }
         s.rows = now;
         s.outputs = outputs;
         s.default_uid = default;
@@ -591,6 +619,7 @@ impl State {
         }
         let output = choice.output.as_ref().map(|o| o.uid.clone());
         let fallback = self.fallback();
+        let hush: Vec<String> = choice.bundles.iter().cloned().collect();
         let new_id = self.next_id;
         let mut fresh = false;
         let slot = self.slots.entry(id.to_string()).or_insert_with(|| {
@@ -601,20 +630,28 @@ impl State {
                 need,
                 output: output.clone(),
                 fallback: fallback.clone(),
+                hush: hush.clone(),
                 plain_since: None,
             }
         });
         if fresh {
             self.next_id += 1;
         }
-        if fresh || slot.need != need || slot.output != output || slot.fallback != fallback {
+        if fresh
+            || slot.need != need
+            || slot.output != output
+            || slot.fallback != fallback
+            || slot.hush != hush
+        {
             slot.need = need;
+            slot.hush = hush.clone();
             slot.fallback = fallback.clone();
             slot.output = output.clone();
             let spec = RouteSpec {
                 app: App::Owner(id.to_string()),
                 output,
                 fallback,
+                hush,
                 volume: gain,
                 control: need == Need::Control,
                 check: None,
@@ -698,6 +735,17 @@ mod tests {
         assert!(matches!(c, Command::Duck(d) if d.on && d.level == 0.4));
         let s: Settings = serde_json::from_str(r#"{"heard":true,"apps":{}}"#).unwrap();
         assert!(s.heard && s.duck == Duck::default());
+    }
+
+    #[test]
+    fn only_an_apps_own_processes_are_silenced_by_name() {
+        assert!(is_own_bundle(
+            "com.google.Chrome",
+            "com.google.Chrome.helper"
+        ));
+        assert!(is_own_bundle("com.apple.Music", "com.apple.Music"));
+        assert!(!is_own_bundle("com.apple.Safari", "com.apple.WebKit.GPU"));
+        assert!(!is_own_bundle("com.google.Chrome", "com.google.ChromeBeta"));
     }
 
     #[test]

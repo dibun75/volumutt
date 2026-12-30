@@ -64,6 +64,8 @@ pub struct RouteSpec {
     /// Where to go while `output` is missing, best first. The default comes last.
     pub fallback: Vec<String>,
     pub volume: f32,
+    /// Bundle ids to keep silent until this route plays them, so a newly opened app can't start at full volume.
+    pub hush: Vec<String>,
     /// `false` only measures the app's level and leaves its sound alone.
     pub control: bool,
     /// For tests: the (frequency, amplitude) this app is known to play, checked just before output.
@@ -135,6 +137,10 @@ struct Route {
     spec: RouteSpec,
     shared: Arc<RouteShared>,
     live: Option<Live>,
+    /// The tap that keeps `spec.hush` silent, and what it was made for.
+    hush: Option<(Vec<String>, Tap)>,
+    /// macOS can't do it, or refused.
+    no_hush: bool,
     last_playing: Option<Instant>,
     silent_since: Option<Instant>,
     asked_permission: bool,
@@ -226,6 +232,8 @@ fn handle(e: Event, routes: &mut Vec<Route>) -> bool {
                 spec,
                 shared,
                 live: None,
+                hush: None,
+                no_hush: false,
                 last_playing: None,
                 silent_since: None,
                 asked_permission: false,
@@ -330,7 +338,37 @@ fn pick_output<'a>(
         .or(default)
 }
 
+/// After this many failures in a row, let the app play by itself again. Too loud is better than silent for good.
+const GIVE_UP_HUSH: u32 = 3;
+
+fn may_hush(control: bool, failures: u32, no_hush: bool, bundles: &[String]) -> bool {
+    control && failures < GIVE_UP_HUSH && !no_hush && !bundles.is_empty()
+}
+
 impl Route {
+    fn keep_hushed(&mut self, control: bool, say: &dyn Fn(&str)) {
+        if !may_hush(control, self.failures, self.no_hush, &self.spec.hush) {
+            self.hush = None;
+            return;
+        }
+        if self
+            .hush
+            .as_ref()
+            .is_some_and(|(b, _)| *b == self.spec.hush)
+        {
+            return;
+        }
+        match Tap::hush(&self.spec.hush) {
+            // The old one goes after the new one is there.
+            Some(Ok(t)) => self.hush = Some((self.spec.hush.clone(), t)),
+            Some(Err(e)) => {
+                say(&format!("can't keep the app silent while it opens: {e}"));
+                self.no_hush = true;
+            }
+            None => self.no_hush = true,
+        }
+    }
+
     fn update(
         &mut self,
         processes: &[Process],
@@ -341,6 +379,8 @@ impl Route {
         say: &dyn Fn(&str),
     ) {
         let now = Instant::now();
+        let control = self.spec.control && hearing.trusted.load(Relaxed);
+        self.keep_hushed(control, say);
         let mut mine: Vec<&Process> = processes
             .iter()
             .filter(|p| self.spec.app.matches(p))
@@ -372,7 +412,6 @@ impl Route {
         let hold = linger(&wanted.device);
         let should_run = playing || self.last_playing.is_some_and(|t| now - t < hold);
 
-        let control = self.spec.control && hearing.trusted.load(Relaxed);
         let mut why = match &self.live {
             None => Some("connecting"),
             Some(l) if l.control != control => Some(if control {
@@ -597,6 +636,16 @@ mod tests {
         assert_eq!(linger(&d), LINGER);
         d.transport = "blue".into();
         assert_eq!(linger(&d), Duration::ZERO);
+    }
+
+    #[test]
+    fn apps_are_only_kept_silent_while_we_can_play_them() {
+        let b = ["com.apple.Music".to_string()];
+        assert!(may_hush(true, 0, false, &b));
+        // Without the permission, or after repeated failures, the app plays by itself.
+        assert!(!may_hush(false, 0, false, &b));
+        assert!(!may_hush(true, GIVE_UP_HUSH, false, &b));
+        assert!(!may_hush(true, 0, true, &b) && !may_hush(true, 0, false, &[]));
     }
 
     #[test]

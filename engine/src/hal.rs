@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering::*};
 
 use objc2::AnyThread;
 use objc2::rc::{Retained, autoreleasepool};
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, NSObjectProtocol};
+use objc2::sel;
 use objc2_core_audio::*;
 use objc2_core_audio_types::{
     AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags,
@@ -307,6 +308,27 @@ impl Tap {
             CATapDescription::initStereoMixdownOfProcesses(CATapDescription::alloc(), &list)
         };
         Self::create(&d, mute)
+    }
+
+    /// Mutes apps by bundle id, including apps that open later, so nothing plays before a route takes over. Captures
+    /// nothing by itself. `None` before macOS 26, which can't do this.
+    pub fn hush(bundles: &[String]) -> Option<Result<Self>> {
+        // SAFETY: plain initialiser with an empty array. The setters are only called where macOS has them.
+        let d = unsafe {
+            CATapDescription::initStereoMixdownOfProcesses(
+                CATapDescription::alloc(),
+                &ids_array(&[]),
+            )
+        };
+        if !d.respondsToSelector(sel!(setBundleIDs:)) {
+            return None;
+        }
+        let list: Vec<_> = bundles.iter().map(|b| NSString::from_str(b)).collect();
+        unsafe {
+            d.setBundleIDs(&NSArray::from_retained_slice(&list));
+            d.setProcessRestoreEnabled(true);
+        }
+        Some(Self::create(&d, true))
     }
 
     /// Only what these processes play on one device.
