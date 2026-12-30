@@ -68,6 +68,28 @@ fn ready() -> Res<bool> {
     Ok(ok)
 }
 
+/// Whether macOS lists this Bluetooth device as connected. Only reads. AirPods vanish as an output as soon as they leave
+/// the ears, while the Bluetooth link stays up for a while, so the output list alone can't show a real disconnect.
+fn linked(name: &str) -> bool {
+    let out = Command::new("/usr/sbin/system_profiler")
+        .arg("SPBluetoothDataType")
+        .output();
+    out.is_ok_and(|o| listed_as_connected(&String::from_utf8_lossy(&o.stdout), name))
+}
+
+fn listed_as_connected(report: &str, name: &str) -> bool {
+    let mut connected = false;
+    for line in report.lines().map(str::trim) {
+        match line {
+            "Connected:" => connected = true,
+            "Not Connected:" => connected = false,
+            _ if connected && line.strip_suffix(':') == Some(name) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 pub fn recover(args: &[String]) -> Res<ExitCode> {
     let rounds: u32 = need(args, "--rounds")?.parse()?;
     let unplug = opt(args, "--unplug");
@@ -114,6 +136,13 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
             .ok_or("sound did not start")?;
     }
     println!("{} ready, sound is playing", clock());
+    let name = match unplug {
+        Some(u) => find_device(Some(u))?.name,
+        None => String::new(),
+    };
+    if unplug.is_some() && !linked(&name) {
+        return Err(format!("macOS doesn't list '{name}' as a connected Bluetooth device").into());
+    }
 
     let mut good = 0;
     for n in 1..=rounds {
@@ -131,6 +160,17 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
                     ),
                     None => println!("FAILED: no sound while disconnected"),
                 }
+                println!("keep the case closed until the link drops, up to a minute...");
+                let begin = Instant::now();
+                while linked(&name) && begin.elapsed() < Duration::from_secs(90) {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                let dropped = !linked(&name);
+                if dropped {
+                    println!("{} Bluetooth link is down", clock());
+                } else {
+                    println!("the Bluetooth link never dropped, so this round doesn't count");
+                }
                 println!(">>> now take them out and put them in your ears");
                 while !hal::output_devices().iter().any(|d| d.uid == uid) {
                     std::thread::sleep(Duration::from_millis(50));
@@ -140,7 +180,7 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
                     Some(t) => println!("sound back in the headset after {:.1} s", t.as_secs_f64()),
                     None => println!("FAILED: no sound in the headset within 10 s"),
                 }
-                away.is_some() && back.is_some()
+                away.is_some() && back.is_some() && dropped
             }
             None => {
                 let before = sleep_offset();
@@ -260,4 +300,16 @@ pub fn kill(args: &[String]) -> Res<ExitCode> {
     }
     println!("finished. The hum stops now.");
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_bluetooth_list() {
+        let report = "Bluetooth:\n  Connected:\n    Keys:\n      Address: 1\n  Not Connected:\n    Pods:\n      Address: 2\n";
+        assert!(listed_as_connected(report, "Keys"));
+        assert!(!listed_as_connected(report, "Pods") && !listed_as_connected(report, "Other"));
+    }
 }

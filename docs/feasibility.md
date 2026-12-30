@@ -152,5 +152,10 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
   1 MB limit. Cause: a small temporary object leaked each time the engine asked macOS for a name, four times a second.
   Fixed, with a test (`cargo test polling`): the old code grew by 164 KB in 2,000 rounds, the new one by 0.
 - **10-minute repeat with the fix: clean and flat.** Memory stayed between 5,761 and 5,841 KB, with no steady rise. 0 clicks, dropouts, skipped cycles or overloads on both outputs. Delay moved by less than 0.01 ms.
+- **Test 2, AirPods, first try: 20 of 20 in the script, but it doesn't count as a disconnect test.** Each round, the
+  AirPods disappeared as an output when they left the ears, the sound moved to the speakers, and it came back when they
+  returned (0.2 s and 0.3 s in the last round). But the system's Bluetooth log shows one connection for the whole run and
+  no disconnect until 16 s after the last round. The script asked for the AirPods back too soon. So this shows 20 clean
+  output switches. The script now waits until macOS lists the headset as not connected, and counts only those rounds.
 
-Tests 2, 4 and 6: not run yet.
+Tests 4 and 6: not run yet. Test 2 has to be repeated.
