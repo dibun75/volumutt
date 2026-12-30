@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apps::{self, Owner};
 use crate::engine::{self, App, Engine, Hearing, Report, RouteShared, RouteSpec};
-use crate::eq::{Bands, Filter};
+use crate::eq::{self, Bands, Filter};
 use crate::hal::Listener;
 use crate::{dsp, hal};
 
@@ -240,6 +240,19 @@ pub enum Command {
     MuteMic {
         on: Option<bool>,
     },
+    /// `text` is what the file says.
+    ImportCorrection {
+        uid: String,
+        name: String,
+        text: String,
+    },
+    UseCorrection {
+        uid: String,
+        on: bool,
+    },
+    RemoveCorrection {
+        uid: String,
+    },
     HideOutput {
         uid: String,
         on: bool,
@@ -299,6 +312,16 @@ struct DeviceChoice {
     max: Option<f32>,
     /// For every app that plays here.
     eq: Bands,
+    correction: Option<Correction>,
+}
+
+/// Evens out the sound of one headphone model. Read from a file the user picks.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Correction {
+    name: String,
+    on: bool,
+    filters: Vec<Filter>,
 }
 
 /// Silences every microphone, because apps don't all use the Mac's default one.
@@ -511,6 +534,8 @@ struct OutputView<'a> {
     volume: Option<f32>,
     max: Option<f32>,
     eq: Bands,
+    /// Name of the headphone correction, and whether it is on.
+    correction: Option<(&'a str, bool)>,
 }
 
 #[derive(Serialize)]
@@ -630,7 +655,8 @@ impl Mixer {
         s.sync(app, &self.inner);
     }
 
-    pub fn command(&self, c: Command) {
+    /// The error is a sentence for the user. Nothing has changed then.
+    pub fn command(&self, c: Command) -> Result<(), String> {
         let mut s = self.inner.state.lock().unwrap();
         match c {
             Command::Duck(d) => {
@@ -671,6 +697,20 @@ impl Mixer {
                 s.settings.mic.muted = on.unwrap_or(!s.settings.mic.muted);
                 s.mics();
             }
+            Command::ImportCorrection { uid, name, text } => {
+                let filters = eq::read_correction(&text)?;
+                s.device(&uid).correction = Some(Correction {
+                    name,
+                    on: true,
+                    filters,
+                });
+            }
+            Command::UseCorrection { uid, on } => {
+                if let Some(c) = &mut s.device(&uid).correction {
+                    c.on = on;
+                }
+            }
+            Command::RemoveCorrection { uid } => s.device(&uid).correction = None,
             Command::HideOutput { uid, on } => s.device(&uid).hidden = on,
             Command::SaveScene { name } => s.settings.save_scene(&name),
             Command::UseScene { name } => s.settings.use_scene(&name),
@@ -689,6 +729,7 @@ impl Mixer {
         s.sync_all(&self.inner);
         drop(s);
         self.wake();
+        Ok(())
     }
 
     /// The whole interface as JSON.
@@ -1021,6 +1062,9 @@ impl State {
             volume: self.volumes.get(&o.uid).copied(),
             max: d.and_then(|d| d.max),
             eq: d.map(|d| d.eq).unwrap_or_default(),
+            correction: d
+                .and_then(|d| d.correction.as_ref())
+                .map(|c| (&*c.name, c.on)),
         }
     }
 
@@ -1132,6 +1176,7 @@ impl State {
         let boost = c.boost && d.is_none_or(|d| d.max.is_none());
         let most = if boost { dsp::MAX_BOOST } else { 1.0 };
         let bands = [Some(&c.eq), d.map(|d| &d.eq)];
+        let correction = d.and_then(|d| d.correction.as_ref()).filter(|c| c.on);
         Shape {
             gain: c.gain().min(most) * duck,
             balance: c.balance,
@@ -1141,6 +1186,11 @@ impl State {
                 .flatten()
                 .filter(|b| b.is_active())
                 .flat_map(Bands::filters)
+                .chain(
+                    correction
+                        .into_iter()
+                        .flat_map(|c| c.filters.iter().copied()),
+                )
                 .collect(),
         }
     }
@@ -1387,6 +1437,15 @@ mod tests {
         assert!(!both.is_plain());
         s.device("a").eq.on = false;
         assert_eq!(count(&s, &plain, "a"), 0);
+        // A headphone correction works the same way.
+        s.device("b").correction = Some(Correction {
+            name: "HD 600".into(),
+            on: true,
+            filters: eq::read_correction("Filter: ON PK Fc 100 Hz Gain -3 dB Q 1").unwrap(),
+        });
+        assert_eq!((count(&s, &plain, "a"), count(&s, &plain, "b")), (0, 1));
+        let text = serde_json::to_string(&s.settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), s.settings);
     }
 
     #[test]

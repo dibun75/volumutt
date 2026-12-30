@@ -1,6 +1,7 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - State from the engine
 
@@ -12,7 +13,20 @@ struct Output: Decodable, Equatable, Identifiable {
     var volume: Float? = nil
     var max: Float? = nil
     var eq: Bands? = nil
+    var correction: Correction? = nil
     var id: String { uid }
+}
+
+/// Sent as a pair: the name and whether it is on.
+struct Correction: Decodable, Equatable {
+    let name: String
+    let on: Bool
+
+    init(from d: Decoder) throws {
+        var c = try d.unkeyedContainer()
+        name = try c.decode(String.self)
+        on = try c.decode(Bool.self)
+    }
 }
 
 struct AppRow: Decodable, Equatable, Identifiable {
@@ -94,6 +108,8 @@ func take<T: Decodable>(_ s: UnsafeMutablePointer<CChar>) -> T? {
 @MainActor
 final class Mixer: ObservableObject {
     @Published private(set) var view = MixerView()
+    /// What went wrong with the last command, for the user.
+    @Published var problem: String?
     private var engine: OpaquePointer?
     private var timer: Timer?
     /// The parts of the interface on screen: the menu bar panel, the window or both.
@@ -166,7 +182,10 @@ final class Mixer: ObservableObject {
         guard let e = engine, let d = try? JSONSerialization.data(withJSONObject: all),
               let json = String(data: d, encoding: .utf8) else { return false }
         defer { refresh() }
-        return vm_command(e, json)
+        guard let p = vm_command(e, json) else { return true }
+        problem = String(cString: p)
+        vm_free(p)
+        return false
     }
 
     /// The app in front, if it has made sound. The view is fresh even while nothing is on screen.
@@ -220,6 +239,22 @@ final class Mixer: ObservableObject {
 
     func setBands(app: String, _ b: Bands) { command("app_eq", ["app": app, "eq": b.json]) }
     func setBands(output: String, _ b: Bands) { command("output_eq", ["uid": output, "eq": b.json]) }
+
+    /// Lets the user pick a correction file for this output. It is read from this Mac, nothing is downloaded.
+    func importCorrection(_ o: Output) {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.plainText]
+        p.message = "Choose a parametric equaliser file for \(o.name), such as ParametricEQ.txt from AutoEq."
+        guard p.runModal() == .OK, let url = p.url else { return }
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 100_000,
+              let text = try? String(contentsOf: url, encoding: .utf8) else {
+            problem = "That file can't be read as text."
+            return
+        }
+        // AutoEq names its files after the headphones, followed by the kind of file.
+        let name = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: " ParametricEQ", with: "")
+        command("import_correction", ["uid": o.uid, "name": name, "text": text])
+    }
 
     func toggleMic() { command("mute_mic") }
 
@@ -622,6 +657,10 @@ struct MainWindow: View {
             }
         }
         .frame(minWidth: 640, minHeight: 420)
+        .alert("That didn't work", isPresented: Binding(
+            get: { mixer.problem != nil }, set: { if !$0 { mixer.problem = nil } })) {} message: {
+            Text(mixer.problem ?? "")
+        }
     }
 }
 
@@ -698,6 +737,7 @@ struct OutputsPage: View {
                             Toggle("Show equaliser", isOn: Binding(
                                 get: { eqOpen.contains(o.uid) },
                                 set: { if $0 { eqOpen.insert(o.uid) } else { eqOpen.remove(o.uid) } }))
+                            Button("Import headphone correction…") { mixer.importCorrection(o) }
                             Toggle("Hide from menus", isOn: Binding(
                                 get: { o.hidden == true },
                                 set: { mixer.command("hide_output", ["uid": o.uid, "on": $0]) }))
@@ -710,6 +750,15 @@ struct OutputsPage: View {
                     if let s = o.systemName, s != o.name { Text(s).font(.caption).foregroundStyle(.secondary) }
                     if eqOpen.contains(o.uid) {
                         BandsView(bands: o.eq ?? Bands()) { mixer.setBands(output: o.uid, $0) }
+                    }
+                    if let c = o.correction {
+                        HStack {
+                            Toggle("Correction: \(c.name)", isOn: Binding(
+                                get: { c.on }, set: { mixer.command("use_correction", ["uid": o.uid, "on": $0]) }))
+                                .toggleStyle(.checkbox)
+                            Button("Remove") { mixer.command("remove_correction", ["uid": o.uid]) }
+                        }
+                        .font(.caption).controlSize(.small)
                     }
                     if let m = o.max {
                         HStack {

@@ -13,14 +13,15 @@ const STEP_FRAMES: usize = 8;
 /// How fast a filter's gain moves.
 const DB_PER_SECOND: f64 = 120.0;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Peak,
     LowShelf,
     HighShelf,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Filter {
     pub kind: Kind,
     pub freq: f32,
@@ -35,6 +36,13 @@ impl Filter {
         db: 0.0,
         q: 1.0,
     };
+
+    fn is_sensible(&self) -> bool {
+        self.db.is_finite()
+            && self.db.abs() <= 30.0
+            && (10.0..=22_000.0).contains(&self.freq)
+            && (0.05..=20.0).contains(&self.q)
+    }
 
     fn same_shape(&self, o: &Self) -> bool {
         (self.kind, self.freq, self.q) == (o.kind, o.freq, o.q)
@@ -168,12 +176,8 @@ impl Shared {
     pub fn set(&self, filters: &[Filter]) {
         let good: Vec<Filter> = filters
             .iter()
-            .filter(|f| f.db.is_finite() && f.db != 0.0)
-            .filter(|f| (10.0..=22_000.0).contains(&f.freq) && (0.05..=20.0).contains(&f.q))
-            .map(|f| Filter {
-                db: f.db.clamp(-30.0, 30.0),
-                ..*f
-            })
+            .filter(|f| f.db != 0.0 && f.is_sensible())
+            .copied()
             .take(MAX_FILTERS)
             .collect();
         let mut w = [0f32; WORDS];
@@ -227,6 +231,53 @@ impl Bands {
             q: 1.41,
         };
         BANDS.into_iter().zip(self.db).filter(move |_| on).map(one)
+    }
+}
+
+/// Two times ten bands leave room for this many.
+const MAX_CORRECTION: usize = MAX_FILTERS - 2 * BANDS.len();
+
+/// Reads a headphone correction in the text form that Equalizer APO and AutoEq use:
+/// `Filter 1: ON PK Fc 105 Hz Gain -2.5 dB Q 0.70`. The `Preamp` line isn't needed, because we work that out ourselves.
+pub fn read_correction(text: &str) -> Result<Vec<Filter>, String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if !line.to_ascii_lowercase().starts_with("filter") {
+            continue;
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let after = |name: &str| {
+            let i = words.iter().position(|w| w.eq_ignore_ascii_case(name))?;
+            words.get(i + 1)?.replace(',', ".").parse::<f32>().ok()
+        };
+        let Some(on) = words.iter().position(|w| w.eq_ignore_ascii_case("on")) else {
+            continue;
+        };
+        let bad = || format!("can't read this line: {line}");
+        let kind = match words.get(on + 1).map(|w| w.to_ascii_uppercase()).as_deref() {
+            Some("PK" | "PEQ") => Kind::Peak,
+            Some("LS" | "LSC" | "LSQ") => Kind::LowShelf,
+            Some("HS" | "HSC" | "HSQ") => Kind::HighShelf,
+            _ => return Err(bad()),
+        };
+        let f = Filter {
+            kind,
+            freq: after("Fc").ok_or_else(bad)?,
+            db: after("Gain").ok_or_else(bad)?,
+            q: after("Q").unwrap_or(std::f32::consts::FRAC_1_SQRT_2),
+        };
+        if !f.is_sensible() {
+            return Err(bad());
+        }
+        found.push(f);
+    }
+    match found.len() {
+        0 => Err("no filters found. Volumutt reads parametric files, with lines such as \"Filter 1: ON PK Fc 105 Hz Gain \
+                  -2.5 dB Q 0.70\""
+            .into()),
+        n if n > MAX_CORRECTION => Err(format!("{n} filters are too many, {MAX_CORRECTION} is the most")),
+        _ => Ok(found),
     }
 }
 
@@ -397,6 +448,43 @@ mod tests {
         for f in [100.0, 500.0, 840.0, 1000.0, 5000.0] {
             assert!(measure(&many, f) < 0.05, "{f} Hz");
         }
+    }
+
+    #[test]
+    fn reads_correction_files() {
+        let f = read_correction(
+            "Preamp: -6.2 dB\r\nFilter 1: ON LSC Fc 105 Hz Gain 6.5 dB Q 0.70\r\n\
+             Filter 2: ON PK Fc 2,050.5 Hz Gain 1 dB Q 1\nFilter 3: OFF PK Fc 9 Hz Gain 1 dB Q 1\n\
+             Filter 4: ON HS Fc 10000 Hz Gain -4 dB\n",
+        );
+        assert!(f.unwrap_err().contains("Filter 2"));
+        let f = read_correction(
+            "# note\nPreamp: -6.2 dB\nFilter 1: ON LSC Fc 105 Hz Gain 6.5 dB Q 0.70\n\
+             Filter 2: ON PK Fc 2050 Hz Gain -1.5 dB Q 1.41\nFilter 3: OFF PK Fc 9 Hz Gain 1 dB Q 1\n\
+             Filter 4: ON HS Fc 10000 Hz Gain -4 dB\n",
+        )
+        .unwrap();
+        assert_eq!(f.len(), 3);
+        assert_eq!(
+            (f[0].kind, f[0].freq, f[0].db, f[0].q),
+            (Kind::LowShelf, 105.0, 6.5, 0.7)
+        );
+        assert_eq!(
+            (f[1].kind, f[2].kind, f[2].q),
+            (Kind::Peak, Kind::HighShelf, 0.707_106_77)
+        );
+        for bad in [
+            "",
+            "hello",
+            "GraphicEQ: 20 -1; 40 -2",
+            "Filter 1: ON PK Fc 105 Hz Gain 90 dB Q 1",
+            "Filter 1: ON NO Fc 50 Hz",
+            "Filter 1: ON PK Gain 1 dB",
+            "Filter 1: ON PK Fc nan Hz Gain 1 dB Q 1",
+        ] {
+            assert!(read_correction(bad).is_err(), "{bad}");
+        }
+        assert!(read_correction(&"Filter: ON PK Fc 100 Hz Gain 1 dB Q 1\n".repeat(21)).is_err());
     }
 
     #[test]

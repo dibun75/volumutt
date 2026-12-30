@@ -64,7 +64,7 @@ pub unsafe extern "C" fn vm_doctor(settings: *const c_char) -> *mut c_char {
 }
 
 /// # Safety
-/// `s` must come from `vm_view` or `vm_doctor` and must not be used again.
+/// `s` must come from one of the functions here that return text and must not be used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vm_free(s: *mut c_char) {
     // SAFETY: promised by the caller.
@@ -111,22 +111,19 @@ pub unsafe extern "C" fn vm_set_output(m: *const Mixer, app: *const c_char, uid:
     }
 }
 
-/// Any other change, as the JSON of a `mixer::Command`. Returns false when it can't be read.
+/// Any other change, as the JSON of a `mixer::Command`. Returns null, or what went wrong as text to free with `vm_free`.
 ///
 /// # Safety
 /// `m` must come from `vm_start` and `json` must be a valid C string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn vm_command(m: *const Mixer, json: *const c_char) -> bool {
+pub unsafe extern "C" fn vm_command(m: *const Mixer, json: *const c_char) -> *mut c_char {
     // SAFETY: promised by the caller.
     let (m, json) = unsafe { (&*m, text(json)) };
-    match serde_json::from_str::<Command>(json.unwrap_or_default()) {
-        Ok(c) => m.command(c),
-        Err(e) => {
-            eprintln!("command not understood: {e}");
-            return false;
-        }
+    let c = serde_json::from_str::<Command>(json.unwrap_or_default());
+    match c.map_err(|e| e.to_string()).and_then(|c| m.command(c)) {
+        Ok(()) => std::ptr::null_mut(),
+        Err(e) => CString::new(e).unwrap_or_default().into_raw(),
     }
-    true
 }
 
 /// Forgets what the user chose for this app.

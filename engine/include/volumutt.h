@@ -15,6 +15,6 @@ void vm_free(char *_Nonnull s);
 void vm_set_visible(const vm_mixer *_Nonnull m, bool visible);
 void vm_set_volume(const vm_mixer *_Nonnull m, const char *_Nonnull app, float volume);
 void vm_set_muted(const vm_mixer *_Nonnull m, const char *_Nonnull app, bool muted);
-bool vm_command(const vm_mixer *_Nonnull m, const char *_Nonnull json);
+char *_Nullable vm_command(const vm_mixer *_Nonnull m, const char *_Nonnull json);
 void vm_reset(const vm_mixer *_Nonnull m, const char *_Nonnull app);
 void vm_set_output(const vm_mixer *_Nonnull m, const char *_Nonnull app, const char *_Nullable uid);
