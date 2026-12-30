@@ -61,6 +61,8 @@ pub struct RouteSpec {
     pub app: App,
     /// Output device UID. `None` follows the Mac's default. A missing device also falls back to the default.
     pub output: Option<String>,
+    /// Where to go while `output` is missing, best first. The default comes last.
+    pub fallback: Vec<String>,
     pub volume: f32,
     /// `false` only measures the app's level and leaves its sound alone.
     pub control: bool,
@@ -304,13 +306,26 @@ fn backoff(failures: u32) -> Duration {
     Duration::from_millis(250 << failures.min(5))
 }
 
-/// The chosen device if it is there, otherwise the default.
+/// Where an app plays: the chosen output if it is there, then the first fallback that is. `None` means the default. An
+/// app without a chosen output always follows the default, so macOS stays in charge of switching to AirPods.
+pub fn choose<'a>(
+    wanted: Option<&'a str>,
+    fallback: &'a [String],
+    there: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let wanted = wanted?;
+    std::iter::once(wanted)
+        .chain(fallback.iter().map(String::as_str))
+        .find(|u| there(u))
+}
+
 fn pick_output<'a>(
     wanted: Option<&str>,
+    fallback: &[String],
     all: &'a [Device],
     default: Option<&'a Device>,
 ) -> Option<&'a Device> {
-    wanted
+    choose(wanted, fallback, |u| all.iter().any(|d| d.uid == u))
         .and_then(|u| all.iter().find(|d| d.uid == u))
         .or(default)
 }
@@ -331,7 +346,12 @@ impl Route {
             .filter(|p| self.spec.app.matches(p))
             .collect();
         mine.sort_by_key(|p| p.id);
-        let output = pick_output(self.spec.output.as_deref(), devices, default);
+        let output = pick_output(
+            self.spec.output.as_deref(),
+            &self.spec.fallback,
+            devices,
+            default,
+        );
         let wanted = match output {
             Some(d) if !mine.is_empty() => Wanted {
                 processes: mine.iter().map(|p| p.id).collect(),
@@ -552,10 +572,23 @@ mod tests {
     fn missing_device_falls_back_to_default_and_returns() {
         let (a, b) = (dev("speakers"), dev("airpods"));
         let both = [a.clone(), b.clone()];
-        assert_eq!(pick_output(Some("airpods"), &both, Some(&a)), Some(&b));
-        assert_eq!(pick_output(Some("airpods"), &both[..1], Some(&a)), Some(&a));
-        assert_eq!(pick_output(None, &both, Some(&a)), Some(&a));
-        assert_eq!(pick_output(Some("airpods"), &[], None), None);
+        let pick = |w, all, d| pick_output(w, &[], all, d);
+        assert_eq!(pick(Some("airpods"), &both[..], Some(&a)), Some(&b));
+        assert_eq!(pick(Some("airpods"), &both[..1], Some(&a)), Some(&a));
+        assert_eq!(pick(None, &both, Some(&a)), Some(&a));
+        assert_eq!(pick(Some("airpods"), &[], None), None);
+    }
+
+    #[test]
+    fn fallbacks_go_in_order_and_never_move_apps_on_the_default() {
+        let (a, b, c) = (dev("speakers"), dev("monitor"), dev("headset"));
+        let all = [a.clone(), b.clone(), c.clone()];
+        let order = ["usb", "monitor", "speakers"].map(String::from);
+        let pick = |w, all| pick_output(w, &order, all, Some(&a));
+        assert_eq!(pick(Some("headset"), &all[..]), Some(&c));
+        assert_eq!(pick(Some("headset"), &all[..2]), Some(&b));
+        assert_eq!(pick(Some("headset"), &all[..1]), Some(&a));
+        assert_eq!(pick(None, &all), Some(&a));
     }
 
     #[test]

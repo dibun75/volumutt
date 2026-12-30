@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::apps::{self, Owner};
-use crate::engine::{App, Engine, Hearing, Report, RouteShared, RouteSpec};
+use crate::engine::{self, App, Engine, Hearing, Report, RouteShared, RouteSpec};
 use crate::hal;
 
 /// Keep a route this long after the user returns an app to normal, so a slider passing 100% doesn't interrupt it.
@@ -114,6 +114,10 @@ impl Default for Duck {
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Command {
     Duck(Duck),
+    /// Which outputs to try, best first, while an app's own output is missing. Empty means the default.
+    Order {
+        uids: Vec<String>,
+    },
 }
 
 /// Notices calls: an app that records and plays at the same time.
@@ -154,6 +158,7 @@ struct Settings {
     /// Sound from another app reached us before, so macOS has given permission.
     heard: bool,
     duck: Duck,
+    order: Vec<Output>,
     apps: BTreeMap<String, Choice>,
 }
 
@@ -217,6 +222,7 @@ struct Slot {
     shared: Arc<RouteShared>,
     need: Need,
     output: Option<String>,
+    fallback: Vec<String>,
     plain_since: Option<Instant>,
 }
 
@@ -258,8 +264,10 @@ struct AppView<'a> {
     volume: f32,
     muted: bool,
     output: Option<&'a Output>,
-    /// The chosen output is not connected, so the default is used until it returns.
+    /// The chosen output is not connected, so another is used until it returns.
     output_missing: bool,
+    /// The output in use, or the one that would be.
+    plays_on: &'a str,
     /// Loudest sample since the last look, after our volume.
     level: f32,
 }
@@ -272,6 +280,7 @@ struct View<'a> {
     needs_permission: bool,
     in_call: bool,
     duck: Duck,
+    order: &'a [Output],
 }
 
 impl Mixer {
@@ -352,6 +361,15 @@ impl Mixer {
                     ..d
                 }
             }
+            Command::Order { uids } => {
+                // Names come from the outputs that are here now, or from the last time we saw them.
+                let known: Vec<Output> =
+                    s.outputs.iter().chain(&s.settings.order).cloned().collect();
+                s.settings.order = uids
+                    .iter()
+                    .filter_map(|u| known.iter().find(|o| o.uid == *u).cloned())
+                    .collect();
+            }
         }
         s.changed = Some(Instant::now());
         s.sync_all(&self.inner);
@@ -364,6 +382,13 @@ impl Mixer {
         let missing = |c: &Choice| {
             let there = |o: &Output| s.outputs.iter().any(|x| x.uid == o.uid);
             c.output.as_ref().is_some_and(|o| !there(o))
+        };
+        let order = s.fallback();
+        let plays_on = |c: &Choice| {
+            let there = |u: &str| s.outputs.iter().any(|x| x.uid == u);
+            let uid = engine::choose(c.output.as_ref().map(|o| o.uid.as_str()), &order, there);
+            uid.and_then(|u| s.outputs.iter().find(|x| x.uid == u))
+                .map_or(s.default_uid.as_str(), |x| &x.uid)
         };
         let mut apps: Vec<AppView> = s
             .rows
@@ -381,6 +406,7 @@ impl Mixer {
                     muted: c.muted,
                     output: c.output.as_ref(),
                     output_missing: missing(c),
+                    plays_on: plays_on(c),
                     level: level * c.gain() * s.calls.gain(s.settings.duck, id),
                 }
             })
@@ -401,6 +427,7 @@ impl Mixer {
                     muted: c.muted,
                     output: c.output.as_ref(),
                     output_missing: missing(c),
+                    plays_on: plays_on(c),
                     level: 0.0,
                 }),
         );
@@ -412,6 +439,7 @@ impl Mixer {
             needs_permission: self.inner.hearing.doubt.load(Relaxed),
             in_call: s.calls.active(),
             duck: s.settings.duck,
+            order: &s.settings.order,
         })
         .unwrap_or_default()
     }
@@ -523,6 +551,10 @@ impl Inner {
 }
 
 impl State {
+    fn fallback(&self) -> Vec<String> {
+        self.settings.order.iter().map(|o| o.uid.clone()).collect()
+    }
+
     fn sync_all(&mut self, inner: &Inner) {
         let mut ids: Vec<String> = self.rows.keys().chain(self.slots.keys()).cloned().collect();
         ids.sort();
@@ -558,6 +590,7 @@ impl State {
             return;
         }
         let output = choice.output.as_ref().map(|o| o.uid.clone());
+        let fallback = self.fallback();
         let new_id = self.next_id;
         let mut fresh = false;
         let slot = self.slots.entry(id.to_string()).or_insert_with(|| {
@@ -567,18 +600,21 @@ impl State {
                 shared: Arc::default(),
                 need,
                 output: output.clone(),
+                fallback: fallback.clone(),
                 plain_since: None,
             }
         });
         if fresh {
             self.next_id += 1;
         }
-        if fresh || slot.need != need || slot.output != output {
+        if fresh || slot.need != need || slot.output != output || slot.fallback != fallback {
             slot.need = need;
+            slot.fallback = fallback.clone();
             slot.output = output.clone();
             let spec = RouteSpec {
                 app: App::Owner(id.to_string()),
                 output,
+                fallback,
                 volume: gain,
                 control: need == Need::Control,
                 check: None,

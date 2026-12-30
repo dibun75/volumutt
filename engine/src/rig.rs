@@ -123,6 +123,7 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
         specs.push(RouteSpec {
             app: App::Pid(p.0.id() as i32),
             output: o.clone(),
+            fallback: Vec::new(),
             volume: 1.0,
             control: true,
             check: Some((f, level(Some(db))?)),
@@ -234,6 +235,7 @@ pub fn call(args: &[String]) -> Res<ExitCode> {
     let spec = RouteSpec {
         app: App::Bundle(app.into()),
         output: opt(args, "--out").map(str::to_string),
+        fallback: Vec::new(),
         volume: 1.0,
         control: true,
         check: None,

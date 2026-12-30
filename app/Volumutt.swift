@@ -20,6 +20,7 @@ struct AppRow: Decodable, Equatable, Identifiable {
     var muted: Bool
     let output: Output?
     let outputMissing: Bool
+    var playsOn: String? = nil
     let level: Float
 }
 
@@ -35,13 +36,14 @@ struct MixerView: Decodable, Equatable {
     var needsPermission = false
     var inCall: Bool? = false
     var duck: Duck? = Duck()
+    var order: [Output]? = []
 
     var running: [AppRow] { apps.filter(\.running) }
 
     /// Playing apps that come out of this output right now.
     func playing(on o: Output) -> [AppRow] {
         apps.filter { a in
-            a.playing && (a.outputMissing ? defaultOutput : a.output?.uid ?? defaultOutput) == o.uid
+            a.playing && (a.playsOn ?? defaultOutput) == o.uid
         }
     }
 }
@@ -201,11 +203,13 @@ struct AppRowView: View {
 
     private var outputLabel: String {
         guard let o = app.output else { return "Default output" }
-        return app.outputMissing ? defaultName : o.name
+        return app.outputMissing ? standIn : o.name
     }
 
-    private var defaultName: String {
-        mixer.view.outputs.first { $0.uid == mixer.view.defaultOutput }?.name ?? "Default output"
+    /// Where the app plays while its own output is away.
+    private var standIn: String {
+        let uid = app.playsOn ?? mixer.view.defaultOutput
+        return mixer.view.outputs.first { $0.uid == uid }?.name ?? "Default output"
     }
 
     var body: some View {
@@ -238,7 +242,7 @@ struct AppRowView: View {
                 }
                 LevelMeter(level: app.level)
                 if let o = app.output, app.outputMissing {
-                    Text("\(o.name) not connected. Using \(defaultName) until it returns.")
+                    Text("\(o.name) not connected. Using \(standIn) until it returns.")
                         .font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -259,7 +263,7 @@ struct AppRowView: View {
         .menuStyle(.borderlessButton)
         .fixedSize()
         .foregroundStyle(app.outputMissing ? Color.orange : Color.secondary)
-        .help(app.outputMissing ? "Playing on the default output until it returns" : "Where \(app.name) plays")
+        .help(app.outputMissing ? "Playing on \(standIn) until \(app.output?.name ?? "it") returns" : "Where \(app.name) plays")
         .accessibilityLabel("Output of \(app.name): \(outputLabel)")
     }
 
@@ -406,7 +410,7 @@ struct MainWindow: View {
                     Text(page.rawValue).font(.title2.bold())
                     switch page {
                     case .apps: AppsPage(mixer: mixer)
-                    case .outputs: OutputsPage(view: mixer.view)
+                    case .outputs: OutputsPage(mixer: mixer)
                     case .checkup: CheckupPage()
                     case .settings: SettingsPage(mixer: mixer)
                     }
@@ -446,9 +450,10 @@ struct AppsPage: View {
 }
 
 struct OutputsPage: View {
-    let view: MixerView
+    @ObservedObject var mixer: Mixer
 
     var body: some View {
+        let view = mixer.view
         ForEach(view.outputs) { o in
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "hifispeaker.fill").frame(width: 24).foregroundStyle(.secondary)
@@ -467,10 +472,60 @@ struct OutputsPage: View {
                 }
             }
         }
-        Text("Choose an output for each app under Apps. If it disconnects, the app moves to the default output and goes back when it returns.")
+        Text("Choose an output for each app under Apps.")
             .font(.caption).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        Divider()
+        OrderSetting(mixer: mixer)
     }
+}
+
+/// Where apps go while their own output is not connected.
+struct OrderSetting: View {
+    @ObservedObject var mixer: Mixer
+
+    var body: some View {
+        let order = mixer.view.order ?? []
+        let rest = mixer.view.outputs.filter { o in !order.contains { $0.uid == o.uid } }
+        VStack(alignment: .leading, spacing: 6) {
+            Text("When an app's output is not connected").font(.headline)
+            Text(order.isEmpty
+                ? "The app moves to the default output and goes back when its own output returns. Add outputs to try others first."
+                : "The app moves to the first connected output in this list, or else to the default. It goes back when its own output returns. Apps set to the default output are not affected.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(order.enumerated()), id: \.element.uid) { i, o in
+                HStack {
+                    Text("\(i + 1).").monospacedDigit().foregroundStyle(.secondary)
+                    Text(o.name)
+                    if !mixer.view.outputs.contains(where: { $0.uid == o.uid }) {
+                        Text("not connected").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { move(i, -1) } label: { Image(systemName: "arrow.up") }
+                        .disabled(i == 0).accessibilityLabel("Move \(o.name) up")
+                    Button { move(i, 1) } label: { Image(systemName: "arrow.down") }
+                        .disabled(i == order.count - 1).accessibilityLabel("Move \(o.name) down")
+                    Button { send(order.map(\.uid).filter { $0 != o.uid }) } label: { Image(systemName: "minus") }
+                        .accessibilityLabel("Remove \(o.name)")
+                }
+                .controlSize(.small)
+            }
+            if !rest.isEmpty {
+                Menu("Add output") {
+                    ForEach(rest) { o in Button(o.name) { send(order.map(\.uid) + [o.uid]) } }
+                }
+                .fixedSize().controlSize(.small)
+            }
+        }
+    }
+
+    private func move(_ i: Int, _ by: Int) {
+        var uids = (mixer.view.order ?? []).map(\.uid)
+        uids.swapAt(i, i + by)
+        send(uids)
+    }
+
+    private func send(_ uids: [String]) { mixer.command("order", ["uids": uids]) }
 }
 
 struct CheckupPage: View {
