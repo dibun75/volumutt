@@ -29,6 +29,12 @@ struct Duck: Codable, Equatable {
     var level: Float = 0.3
 }
 
+struct SceneRow: Decodable, Equatable, Identifiable {
+    let name: String
+    let active: Bool
+    var id: String { name }
+}
+
 struct MixerView: Decodable, Equatable {
     var apps: [AppRow] = []
     var outputs: [Output] = []
@@ -37,6 +43,7 @@ struct MixerView: Decodable, Equatable {
     var inCall: Bool? = false
     var duck: Duck? = Duck()
     var order: [Output]? = []
+    var scenes: [SceneRow]? = []
 
     var running: [AppRow] { apps.filter(\.running) }
 
@@ -166,6 +173,8 @@ final class Mixer: ObservableObject {
         guard let app = view.apps.first(where: { $0.id == id }) else { return }
         setVolume(app, min(max(app.volume + by, 0), 1))
     }
+
+    func useScene(_ name: String) { command("use_scene", ["name": name]) }
 
     static func examine() -> [Finding] { take(vm_doctor(settings)) ?? [] }
 
@@ -391,6 +400,16 @@ struct Panel: View {
             Divider()
             HStack {
                 Button("Open Volumutt") { MenuBarIcon.openMain() }
+                let scenes = mixer.view.scenes ?? []
+                if !scenes.isEmpty {
+                    Menu(scenes.first(where: \.active)?.name ?? "Scenes") {
+                        ForEach(scenes) { s in
+                            Toggle(s.name, isOn: Binding(get: { s.active }, set: { _ in mixer.useScene(s.name) }))
+                        }
+                    }
+                    .fixedSize()
+                    .accessibilityLabel("Scenes")
+                }
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }
@@ -411,12 +430,13 @@ struct Panel: View {
 // MARK: - Window
 
 enum Page: String, CaseIterable, Identifiable {
-    case apps = "Apps", outputs = "Outputs", checkup = "Check-up", settings = "Settings"
+    case apps = "Apps", outputs = "Outputs", scenes = "Scenes", checkup = "Check-up", settings = "Settings"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .apps: "slider.horizontal.3"
         case .outputs: "hifispeaker"
+        case .scenes: "square.stack"
         case .checkup: "stethoscope"
         case .settings: "gearshape"
         }
@@ -460,6 +480,7 @@ struct MainWindow: View {
                     switch page {
                     case .apps: AppsPage(mixer: mixer)
                     case .outputs: OutputsPage(mixer: mixer)
+                    case .scenes: ScenesPage(mixer: mixer)
                     case .checkup: CheckupPage()
                     case .settings: SettingsPage(mixer: mixer)
                     }
@@ -575,6 +596,49 @@ struct OrderSetting: View {
     }
 
     private func send(_ uids: [String]) { mixer.command("order", ["uids": uids]) }
+}
+
+struct ScenesPage: View {
+    @ObservedObject var mixer: Mixer
+    @State private var name = ""
+    @State private var replacing: String?
+
+    var body: some View {
+        let scenes = mixer.view.scenes ?? []
+        Text("A scene remembers the volume, mute and output of every app. Switching to one puts all other apps back to normal.")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        ForEach(scenes) { s in
+            HStack {
+                Text(s.name).fontWeight(.medium)
+                if s.active { Image(systemName: "checkmark").accessibilityLabel("In use") }
+                Spacer()
+                Button("Use") { mixer.useScene(s.name) }.disabled(s.active)
+                Button("Delete", role: .destructive) { mixer.command("delete_scene", ["name": s.name]) }
+            }
+            .controlSize(.small)
+        }
+        HStack {
+            TextField("Name, for example Work", text: $name).frame(width: 220).onSubmit(save)
+            Button("Save how it sounds now", action: save).disabled(trimmed.isEmpty)
+        }
+        .confirmationDialog("Replace the scene \(replacing ?? "")?", isPresented: Binding(
+            get: { replacing != nil }, set: { if !$0 { replacing = nil } })) {
+            Button("Replace", role: .destructive) { store(trimmed) }
+        }
+    }
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
+
+    private func save() {
+        guard !trimmed.isEmpty else { return }
+        if (mixer.view.scenes ?? []).contains(where: { $0.name == trimmed }) { replacing = trimmed } else { store(trimmed) }
+    }
+
+    private func store(_ n: String) {
+        mixer.command("save_scene", ["name": n])
+        name = ""
+    }
 }
 
 struct CheckupPage: View {

@@ -87,6 +87,19 @@ fn is_own_bundle(app: &str, bundle: &str) -> bool {
 }
 
 impl Choice {
+    /// The same app with another sound: what a scene changes, and what it leaves alone.
+    fn with_sound_of(&self, other: &Self) -> Self {
+        Self {
+            name: if self.name.is_empty() {
+                other.name.clone()
+            } else {
+                self.name.clone()
+            },
+            bundles: &self.bundles | &other.bundles,
+            ..other.clone()
+        }
+    }
+
     /// Nothing changed, so macOS can play the app by itself.
     fn is_plain(&self) -> bool {
         self.volume >= 1.0 && !self.muted && self.output.is_none()
@@ -129,6 +142,15 @@ pub enum Command {
     Order {
         uids: Vec<String>,
     },
+    SaveScene {
+        name: String,
+    },
+    UseScene {
+        name: String,
+    },
+    DeleteScene {
+        name: String,
+    },
 }
 
 /// Notices calls: an app that records and plays at the same time.
@@ -163,6 +185,14 @@ impl Calls {
     }
 }
 
+/// The sound of every app, saved under a name.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Scene {
+    name: String,
+    apps: BTreeMap<String, Choice>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -170,10 +200,54 @@ struct Settings {
     heard: bool,
     duck: Duck,
     order: Vec<Output>,
+    scenes: Vec<Scene>,
     apps: BTreeMap<String, Choice>,
 }
 
 impl Settings {
+    /// Saves how everything sounds now. An old scene with this name is replaced.
+    fn save_scene(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let mut apps = self.apps.clone();
+        apps.retain(|_, c| !c.is_plain());
+        let new = Scene {
+            name: name.to_string(),
+            apps,
+        };
+        match self.scenes.iter_mut().find(|s| s.name == new.name) {
+            Some(s) => *s = new,
+            None => self.scenes.push(new),
+        }
+    }
+
+    /// Apps that are not in the scene go back to normal.
+    fn use_scene(&mut self, name: &str) {
+        let Some(scene) = self.scenes.iter().find(|s| s.name == name) else {
+            return;
+        };
+        let plain = Choice::default();
+        for (id, c) in &mut self.apps {
+            *c = c.with_sound_of(scene.apps.get(id).unwrap_or(&plain));
+        }
+        for (id, c) in &scene.apps {
+            self.apps.entry(id.clone()).or_insert_with(|| c.clone());
+        }
+    }
+
+    /// Whether everything sounds as in this scene now.
+    fn is_scene(&self, scene: &Scene) -> bool {
+        let plain = Choice::default();
+        let same = |id: &String| {
+            let (a, b) = (self.apps.get(id), scene.apps.get(id));
+            let a = a.unwrap_or(&plain);
+            *a == a.with_sound_of(b.unwrap_or(&plain))
+        };
+        self.apps.keys().chain(scene.apps.keys()).all(same)
+    }
+
     /// A missing file means defaults. An unreadable one is set aside, never overwritten.
     fn load(path: &Path) -> Self {
         let Ok(text) = std::fs::read_to_string(path) else {
@@ -184,7 +258,8 @@ impl Settings {
             let _ = std::fs::rename(path, path.with_extension("damaged.json"));
             Self::default()
         });
-        for c in s.apps.values_mut() {
+        let scenes = s.scenes.iter_mut().flat_map(|x| x.apps.values_mut());
+        for c in s.apps.values_mut().chain(scenes) {
             c.volume = crate::dsp::Gain::clamp(c.volume);
         }
         s.duck.level = crate::dsp::Gain::clamp(s.duck.level);
@@ -286,6 +361,13 @@ struct AppView<'a> {
 }
 
 #[derive(Serialize)]
+struct SceneView<'a> {
+    name: &'a str,
+    /// Everything sounds like this scene now.
+    active: bool,
+}
+
+#[derive(Serialize)]
 struct View<'a> {
     apps: Vec<AppView<'a>>,
     outputs: &'a [Output],
@@ -294,6 +376,7 @@ struct View<'a> {
     in_call: bool,
     duck: Duck,
     order: &'a [Output],
+    scenes: Vec<SceneView<'a>>,
 }
 
 impl Mixer {
@@ -374,6 +457,9 @@ impl Mixer {
                     ..d
                 }
             }
+            Command::SaveScene { name } => s.settings.save_scene(&name),
+            Command::UseScene { name } => s.settings.use_scene(&name),
+            Command::DeleteScene { name } => s.settings.scenes.retain(|x| x.name != name),
             Command::Order { uids } => {
                 // Names come from the outputs that are here now, or from the last time we saw them.
                 let known: Vec<Output> =
@@ -453,6 +539,15 @@ impl Mixer {
             in_call: s.calls.active(),
             duck: s.settings.duck,
             order: &s.settings.order,
+            scenes: s
+                .settings
+                .scenes
+                .iter()
+                .map(|x| SceneView {
+                    name: &x.name,
+                    active: s.settings.is_scene(x),
+                })
+                .collect(),
         })
         .unwrap_or_default()
     }
@@ -584,7 +679,8 @@ impl State {
     }
 
     fn sync_all(&mut self, inner: &Inner) {
-        let mut ids: Vec<String> = self.rows.keys().chain(self.slots.keys()).cloned().collect();
+        let ids = self.rows.keys().chain(self.slots.keys());
+        let mut ids: Vec<String> = ids.chain(self.settings.apps.keys()).cloned().collect();
         ids.sort();
         ids.dedup();
         ids.iter().for_each(|id| self.sync(id, inner));
@@ -746,6 +842,38 @@ mod tests {
         assert!(is_own_bundle("com.apple.Music", "com.apple.Music"));
         assert!(!is_own_bundle("com.apple.Safari", "com.apple.WebKit.GPU"));
         assert!(!is_own_bundle("com.google.Chrome", "com.google.ChromeBeta"));
+    }
+
+    #[test]
+    fn scenes_bring_back_the_whole_setup() {
+        let quiet = |v| Choice {
+            volume: v,
+            ..Choice::default()
+        };
+        let mut s = Settings::default();
+        s.apps.insert("music".into(), quiet(0.2));
+        s.save_scene(" Work ");
+        s.apps.insert("music".into(), quiet(0.9));
+        s.apps.insert("game".into(), quiet(0.5));
+        s.apps
+            .get_mut("game")
+            .unwrap()
+            .bundles
+            .insert("game".into());
+        s.save_scene("Play");
+        s.save_scene("  ");
+        assert_eq!(s.scenes.len(), 2);
+        assert!(s.is_scene(&s.scenes[1]) && !s.is_scene(&s.scenes[0]));
+        s.use_scene("Work");
+        assert_eq!(s.apps["music"].volume, 0.2);
+        assert!(s.apps["game"].is_plain() && s.apps["game"].bundles.len() == 1);
+        assert!(s.is_scene(&s.scenes[0]));
+        // Works in a fresh start where the apps have not been seen yet.
+        s.apps.clear();
+        s.use_scene("Play");
+        assert_eq!((s.apps["music"].volume, s.apps["game"].volume), (0.9, 0.5));
+        s.use_scene("no such scene");
+        assert!(s.is_scene(&s.scenes[1]));
     }
 
     #[test]
