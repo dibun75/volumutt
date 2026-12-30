@@ -4,7 +4,7 @@ import SwiftUI
 
 /// What a system-wide shortcut can do.
 enum Action: String, CaseIterable, Identifiable {
-    case louder, quieter, mute, panel
+    case louder, quieter, mute, mic, panel
     var id: String { rawValue }
 
     var title: String {
@@ -12,6 +12,7 @@ enum Action: String, CaseIterable, Identifiable {
         case .louder: "Front app louder"
         case .quieter: "Front app quieter"
         case .mute: "Mute front app"
+        case .mic: "Mute microphones"
         case .panel: "Open the panel"
         }
     }
@@ -22,6 +23,7 @@ enum Action: String, CaseIterable, Identifiable {
         case .louder: Combo(key: UInt32(kVK_UpArrow), mods: mods, label: "↑")
         case .quieter: Combo(key: UInt32(kVK_DownArrow), mods: mods, label: "↓")
         case .mute: Combo(key: UInt32(kVK_ANSI_M), mods: mods, label: "M")
+        case .mic: Combo(key: UInt32(kVK_ANSI_N), mods: mods, label: "N")
         case .panel: Combo(key: UInt32(kVK_ANSI_V), mods: mods, label: "V")
         }
     }

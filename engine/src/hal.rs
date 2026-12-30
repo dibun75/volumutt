@@ -207,7 +207,12 @@ const MAIN_VOLUME: u32 = u32::from_be_bytes(*b"vmvc");
 
 /// The device's own volume from 0 to 1. `None` when it has none that can be set, like most monitors.
 pub fn volume(id: Id) -> Option<f32> {
-    let a = addr(MAIN_VOLUME, kAudioObjectPropertyScopeOutput);
+    settable(id, MAIN_VOLUME, kAudioObjectPropertyScopeOutput)
+}
+
+/// The value of a property that can be changed, or `None`.
+fn settable<T: Copy>(id: Id, sel: u32, scope: u32) -> Option<T> {
+    let a = addr(sel, scope);
     let mut can = 0u8;
     // SAFETY: both pointers are valid for the call, and `can` has the size of a macOS Boolean.
     let r =
@@ -215,7 +220,7 @@ pub fn volume(id: Id) -> Option<f32> {
     if r != 0 || can == 0 {
         return None;
     }
-    get(id, MAIN_VOLUME, kAudioObjectPropertyScopeOutput).ok()
+    get(id, sel, scope).ok()
 }
 
 pub fn set_volume(id: Id, volume: f32) -> Result<()> {
@@ -225,6 +230,77 @@ pub fn set_volume(id: Id, volume: f32) -> Result<()> {
         kAudioObjectPropertyScopeOutput,
         crate::dsp::clamp(volume),
     )
+}
+
+/// A device that records.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Microphone {
+    pub id: Id,
+    pub uid: String,
+    pub name: String,
+}
+
+pub fn microphones() -> Vec<Microphone> {
+    let g = kAudioObjectPropertyScopeGlobal;
+    let ids: Vec<Id> = get_vec(SYSTEM, kAudioHardwarePropertyDevices, g).unwrap_or_default();
+    ids.into_iter()
+        .filter(|id| {
+            let s = get_vec::<Id>(
+                *id,
+                kAudioDevicePropertyStreams,
+                kAudioObjectPropertyScopeInput,
+            );
+            s.is_ok_and(|s| !s.is_empty())
+        })
+        .filter_map(|id| {
+            Some(Microphone {
+                id,
+                uid: get_string(id, kAudioDevicePropertyDeviceUID).ok()?,
+                name: get_string(id, kAudioObjectPropertyName).unwrap_or_default(),
+            })
+        })
+        .filter(|m| !m.uid.starts_with(AGGREGATE_PREFIX))
+        .collect()
+}
+
+/// How a microphone was before we silenced it, to put it back later.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Before {
+    /// It has a mute switch, which was off.
+    Unmuted,
+    /// It has no mute switch, so its volume went to zero. This was the volume.
+    Volume(f32),
+}
+
+impl Microphone {
+    /// Silences it for every app. `None` when it is silent already, or has neither a mute switch nor a volume.
+    pub fn silence(&self) -> Option<Before> {
+        let scope = kAudioObjectPropertyScopeInput;
+        if let Some(m) = settable::<u32>(self.id, kAudioDevicePropertyMute, scope) {
+            if m == 0 && set(self.id, kAudioDevicePropertyMute, scope, 1u32).is_ok() {
+                return Some(Before::Unmuted);
+            }
+            return None;
+        }
+        let v = settable::<f32>(self.id, MAIN_VOLUME, scope).filter(|v| *v > 0.0)?;
+        set(self.id, MAIN_VOLUME, scope, 0f32).ok()?;
+        Some(Before::Volume(v))
+    }
+
+    pub fn restore(&self, before: Before) -> Result<()> {
+        let scope = kAudioObjectPropertyScopeInput;
+        match before {
+            Before::Unmuted => set(self.id, kAudioDevicePropertyMute, scope, 0u32),
+            Before::Volume(v) => set(self.id, MAIN_VOLUME, scope, v),
+        }
+    }
+
+    pub fn is_silent(&self) -> bool {
+        let scope = kAudioObjectPropertyScopeInput;
+        get::<u32>(self.id, kAudioDevicePropertyMute, scope).is_ok_and(|m| m != 0)
+            || get::<f32>(self.id, MAIN_VOLUME, scope).is_ok_and(|v| v <= 0.0)
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -48,6 +48,8 @@ struct MixerView: Decodable, Equatable {
     var defaultOutput = ""
     var needsPermission = false
     var inCall: Bool? = false
+    var micMuted: Bool? = false
+    var micOpen: [String]? = []
     var duck: Duck? = Duck()
     var order: [Output]? = []
     var scenes: [SceneRow]? = []
@@ -170,12 +172,13 @@ final class Mixer: ObservableObject {
 
     func perform(_ a: Action) {
         if a == .panel { return Panel.open() }
+        if a == .mic { return toggleMic() }
         guard let app = front() else { return NSSound.beep() }
         switch a {
         case .louder: nudge(app.id, 0.05)
         case .quieter: nudge(app.id, -0.05)
         case .mute: toggleMute(app)
-        case .panel: break
+        case .mic, .panel: break
         }
     }
 
@@ -184,6 +187,8 @@ final class Mixer: ObservableObject {
         guard let app = view.apps.first(where: { $0.id == id }) else { return }
         setVolume(app, min(max(app.volume + by, 0), 1))
     }
+
+    func toggleMic() { command("mute_mic") }
 
     func useScene(_ name: String) { command("use_scene", ["name": name]) }
 
@@ -210,6 +215,12 @@ enum Icons {
         apps[app.id] = i
         return i
     }
+
+    static let micMuted: NSImage = {
+        let i = NSImage(systemSymbolName: "mic.slash.fill", accessibilityDescription: nil) ?? NSImage()
+        i.isTemplate = true
+        return i
+    }()
 
     /// One colour, so macOS can tint it for light and dark menu bars.
     static let menuBar: NSImage = {
@@ -372,6 +383,26 @@ struct PermissionNote: View {
     }
 }
 
+/// One switch for every microphone on the Mac.
+struct MicButton: View {
+    @ObservedObject var mixer: Mixer
+
+    var body: some View {
+        let muted = mixer.view.micMuted == true
+        VStack(alignment: .leading, spacing: 4) {
+            Button { mixer.toggleMic() } label: {
+                Label(muted ? "Microphones muted" : "Mute microphones", systemImage: muted ? "mic.slash.fill" : "mic.fill")
+            }
+            .tint(muted ? .red : nil)
+            if muted, let open = mixer.view.micOpen, !open.isEmpty {
+                Text("Still on, because it can't be muted: \(open.joined(separator: ", "))")
+                    .font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 struct LoginToggle: View {
     @State private var on = SMAppService.mainApp.status == .enabled
 
@@ -405,10 +436,13 @@ struct Nothing: View {
 /// The menu bar icon. Always there, so it also keeps the way to open the window for code outside the interface.
 struct MenuBarIcon: View {
     @MainActor static var openMain: () -> Void = {}
+    @ObservedObject var mixer: Mixer
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(nsImage: Icons.menuBar).accessibilityLabel("Volumutt")
+        let muted = mixer.view.micMuted == true
+        Image(nsImage: muted ? Icons.micMuted : Icons.menuBar)
+            .accessibilityLabel(muted ? "Volumutt, microphones muted" : "Volumutt")
             .onAppear {
                 Self.openMain = {
                     openWindow(id: "main")
@@ -445,6 +479,7 @@ struct Panel: View {
                 rows
             }
             Divider()
+            MicButton(mixer: mixer).controlSize(.small)
             HStack {
                 Button("Open Volumutt") { MenuBarIcon.openMain() }
                 let scenes = mixer.view.scenes ?? []
@@ -872,7 +907,7 @@ struct VolumuttApp: App {
         MenuBarExtra {
             Panel(mixer: AppDelegate.mixer)
         } label: {
-            MenuBarIcon()
+            MenuBarIcon(mixer: AppDelegate.mixer)
         }
         .menuBarExtraStyle(.window)
 

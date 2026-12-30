@@ -196,6 +196,10 @@ pub enum Command {
         uid: String,
         to: Option<f32>,
     },
+    /// Silences all microphones, or puts them back. Leave `on` out to switch.
+    MuteMic {
+        on: Option<bool>,
+    },
     HideOutput {
         uid: String,
         on: bool,
@@ -255,6 +259,15 @@ struct DeviceChoice {
     max: Option<f32>,
 }
 
+/// Silences every microphone, because apps don't all use the Mac's default one.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Mic {
+    muted: bool,
+    /// The microphones we silenced, by uid. Saved, so a crash can't leave one muted with no way back.
+    before: BTreeMap<String, hal::Before>,
+}
+
 /// The coarsest volume steps we expect from a headset: 16 for the whole range, and a little more to be sure.
 const STEP: f32 = 0.07;
 
@@ -280,6 +293,7 @@ struct Settings {
     order: Vec<Output>,
     scenes: Vec<Scene>,
     devices: BTreeMap<String, DeviceChoice>,
+    mic: Mic,
     apps: BTreeMap<String, Choice>,
 }
 
@@ -409,6 +423,7 @@ struct State {
     default_uid: String,
     visible: bool,
     calls: Calls,
+    mic_open: Vec<String>,
     /// The own volume of each output that has one, by uid.
     volumes: HashMap<String, f32>,
     /// Tells us at once when a limited output changes its volume.
@@ -477,6 +492,9 @@ struct View<'a> {
     default_output: &'a str,
     needs_permission: bool,
     in_call: bool,
+    mic_muted: bool,
+    /// Microphones that can still hear while the rest are muted.
+    mic_open: &'a [String],
     duck: Duck,
     order: Vec<OutputView<'a>>,
     scenes: Vec<SceneView<'a>>,
@@ -575,6 +593,10 @@ impl Mixer {
             }
             Command::RenameOutput { uid, name } => s.device(&uid).name = name.trim().to_string(),
             Command::LimitOutput { uid, to } => s.device(&uid).max = to.map(dsp::clamp),
+            Command::MuteMic { on } => {
+                s.settings.mic.muted = on.unwrap_or(!s.settings.mic.muted);
+                s.mics();
+            }
             Command::HideOutput { uid, on } => s.device(&uid).hidden = on,
             Command::SaveScene { name } => s.settings.save_scene(&name),
             Command::UseScene { name } => s.settings.use_scene(&name),
@@ -664,6 +686,8 @@ impl Mixer {
             default_output: &s.default_uid,
             needs_permission: self.inner.hearing.doubt.load(Relaxed),
             in_call: s.calls.active(),
+            mic_muted: s.settings.mic.muted,
+            mic_open: &s.mic_open,
             duck: s.settings.duck,
             order: s.settings.order.iter().map(|o| s.show(o)).collect(),
             scenes: s
@@ -699,6 +723,14 @@ impl Drop for Mixer {
         self.wake();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        {
+            // Without us there would be no button to unmute them.
+            let mut s = self.inner.state.lock().unwrap();
+            if s.settings.mic.muted {
+                s.settings.mic.muted = false;
+                s.mics();
+            }
         }
         self.inner.save();
     }
@@ -819,6 +851,9 @@ impl Inner {
         s.outputs = outputs;
         s.volumes = volumes;
         s.default_uid = default;
+        if s.settings.mic.muted || !s.settings.mic.before.is_empty() {
+            s.mics();
+        }
         s.sync_all(self);
         let trusted = self.hearing.trusted.load(Relaxed);
         if s.settings.heard != trusted {
@@ -848,6 +883,35 @@ impl Inner {
 }
 
 impl State {
+    /// Silences all microphones or puts them back, including ones that were plugged in since.
+    fn mics(&mut self) {
+        let all = hal::microphones();
+        let mic = &mut self.settings.mic;
+        let old = mic.clone();
+        if mic.muted {
+            for m in &all {
+                if let Some(b) = m.silence() {
+                    mic.before.insert(m.uid.clone(), b);
+                }
+            }
+            self.mic_open = all
+                .iter()
+                .filter(|m| !m.is_silent())
+                .map(|m| m.name.clone())
+                .collect();
+        } else {
+            // One that is unplugged now gets its turn when it returns.
+            mic.before.retain(|uid, b| {
+                let here = all.iter().find(|m| m.uid == *uid);
+                here.is_none_or(|m| m.restore(*b).is_err())
+            });
+            self.mic_open.clear();
+        }
+        if old != self.settings.mic {
+            self.changed = Some(Instant::now());
+        }
+    }
+
     fn device(&mut self, uid: &str) -> &mut DeviceChoice {
         self.settings.devices.entry(uid.to_string()).or_default()
     }
