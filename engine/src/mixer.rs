@@ -64,6 +64,10 @@ pub struct Choice {
     pub output: Option<Output>,
     /// Bundle ids this app was seen playing from.
     pub bundles: BTreeSet<String>,
+    /// Always listed, before the others.
+    pub pinned: bool,
+    /// Never touched and never listened to, whatever else is set.
+    pub ignored: bool,
 }
 
 impl Default for Choice {
@@ -74,6 +78,8 @@ impl Default for Choice {
             muted: false,
             output: None,
             bundles: BTreeSet::new(),
+            pinned: false,
+            ignored: false,
         }
     }
 }
@@ -96,6 +102,8 @@ impl Choice {
                 self.name.clone()
             },
             bundles: &self.bundles | &other.bundles,
+            pinned: self.pinned,
+            ignored: self.ignored,
             ..other.clone()
         }
     }
@@ -103,6 +111,11 @@ impl Choice {
     /// Nothing changed, so macOS can play the app by itself.
     fn is_plain(&self) -> bool {
         self.volume >= 1.0 && !self.muted && self.output.is_none()
+    }
+
+    /// Nothing worth saving.
+    fn is_untouched(&self) -> bool {
+        self.is_plain() && !self.pinned && !self.ignored
     }
 
     /// Ears hear loudness roughly in ratios. Squaring makes the middle of the slider sound like about half.
@@ -142,6 +155,20 @@ pub enum Command {
     Order {
         uids: Vec<String>,
     },
+    Pin {
+        app: String,
+        on: bool,
+    },
+    Ignore {
+        app: String,
+        on: bool,
+    },
+    /// One app back to normal. A pin stays.
+    ResetApp {
+        app: String,
+    },
+    /// Every app back to normal. Pins and ignored apps stay.
+    ResetSound,
     SaveScene {
         name: String,
     },
@@ -269,7 +296,7 @@ impl Settings {
     /// Writes a new file and swaps it in, so a crash never leaves half a file.
     fn save(&self, path: &Path) -> std::io::Result<()> {
         let mut s = self.clone();
-        s.apps.retain(|_, c| !c.is_plain());
+        s.apps.retain(|_, c| !c.is_untouched());
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -351,6 +378,8 @@ struct AppView<'a> {
     playing: bool,
     volume: f32,
     muted: bool,
+    pinned: bool,
+    ignored: bool,
     output: Option<&'a Output>,
     /// The chosen output is not connected, so another is used until it returns.
     output_missing: bool,
@@ -457,6 +486,18 @@ impl Mixer {
                     ..d
                 }
             }
+            Command::Pin { app, on } => s.choice(&app).pinned = on,
+            Command::Ignore { app, on } => s.choice(&app).ignored = on,
+            Command::ResetApp { app } => {
+                let c = s.choice(&app);
+                *c = c.with_sound_of(&Choice::default());
+            }
+            Command::ResetSound => {
+                let plain = Choice::default();
+                for c in s.settings.apps.values_mut() {
+                    *c = c.with_sound_of(&plain);
+                }
+            }
             Command::SaveScene { name } => s.settings.save_scene(&name),
             Command::UseScene { name } => s.settings.use_scene(&name),
             Command::DeleteScene { name } => s.settings.scenes.retain(|x| x.name != name),
@@ -503,6 +544,8 @@ impl Mixer {
                     playing: r.playing,
                     volume: c.volume,
                     muted: c.muted,
+                    pinned: c.pinned,
+                    ignored: c.ignored,
                     output: c.output.as_ref(),
                     output_missing: missing(c),
                     plays_on: plays_on(c),
@@ -515,7 +558,7 @@ impl Mixer {
             s.settings
                 .apps
                 .iter()
-                .filter(|(id, c)| !c.is_plain() && !s.rows.contains_key(*id))
+                .filter(|(id, c)| !c.is_untouched() && !s.rows.contains_key(*id))
                 .map(|(id, c)| AppView {
                     id,
                     name: if c.name.is_empty() { id } else { &c.name },
@@ -524,13 +567,15 @@ impl Mixer {
                     playing: false,
                     volume: c.volume,
                     muted: c.muted,
+                    pinned: c.pinned,
+                    ignored: c.ignored,
                     output: c.output.as_ref(),
                     output_missing: missing(c),
                     plays_on: plays_on(c),
                     level: 0.0,
                 }),
         );
-        apps.sort_by_key(|a| a.name.to_lowercase());
+        apps.sort_by_key(|a| (!a.pinned, a.name.to_lowercase()));
         serde_json::to_string(&View {
             apps,
             outputs: &s.outputs,
@@ -554,12 +599,7 @@ impl Mixer {
 
     fn change(&self, app: &str, f: impl FnOnce(&mut Choice)) {
         let mut s = self.inner.state.lock().unwrap();
-        let name = s.rows.get(app).map(|r| r.owner.name.clone());
-        let c = s.settings.apps.entry(app.to_string()).or_default();
-        if let Some(n) = name {
-            c.name = n;
-        }
-        f(c);
+        f(s.choice(app));
         s.changed = Some(Instant::now());
         s.sync(app, &self.inner);
     }
@@ -674,6 +714,15 @@ impl Inner {
 }
 
 impl State {
+    /// What the user chose for this app, to change it.
+    fn choice(&mut self, app: &str) -> &mut Choice {
+        let c = self.settings.apps.entry(app.to_string()).or_default();
+        if let Some(r) = self.rows.get(app) {
+            c.name.clone_from(&r.owner.name);
+        }
+        c
+    }
+
     fn fallback(&self) -> Vec<String> {
         self.settings.order.iter().map(|o| o.uid.clone()).collect()
     }
@@ -706,7 +755,11 @@ impl State {
         };
         // Listening before the permission is known would ask for it at a surprising moment.
         let meter = self.visible && playing && inner.hearing.trusted.load(Relaxed);
-        let need = need(plain, let_go, meter);
+        let need = if choice.ignored {
+            Need::Nothing
+        } else {
+            need(plain, let_go, meter)
+        };
         if need == Need::Nothing {
             if let Some(s) = self.slots.remove(id) {
                 inner.engine.remove(s.id);
@@ -874,6 +927,23 @@ mod tests {
         assert_eq!((s.apps["music"].volume, s.apps["game"].volume), (0.9, 0.5));
         s.use_scene("no such scene");
         assert!(s.is_scene(&s.scenes[1]));
+    }
+
+    #[test]
+    fn pins_and_ignored_apps_are_saved_and_outlive_scenes() {
+        let p = temp("pins");
+        let mut s = Settings::default();
+        s.apps.entry("a".into()).or_default().pinned = true;
+        s.apps.entry("b".into()).or_default().ignored = true;
+        s.save(&p).unwrap();
+        let mut back = Settings::load(&p);
+        std::fs::remove_file(p).unwrap();
+        assert_eq!(back.apps.len(), 2);
+        back.save_scene("Now");
+        assert!(back.scenes[0].apps.is_empty());
+        back.apps.get_mut("a").unwrap().volume = 0.1;
+        back.use_scene("Now");
+        assert!(back.apps["a"].pinned && back.apps["a"].is_plain() && back.apps["b"].ignored);
     }
 
     #[test]

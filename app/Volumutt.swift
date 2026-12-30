@@ -18,6 +18,8 @@ struct AppRow: Decodable, Equatable, Identifiable {
     let playing: Bool
     var volume: Float
     var muted: Bool
+    var pinned: Bool? = false
+    var ignored: Bool? = false
     let output: Output?
     let outputMissing: Bool
     var playsOn: String? = nil
@@ -45,7 +47,11 @@ struct MixerView: Decodable, Equatable {
     var order: [Output]? = []
     var scenes: [SceneRow]? = []
 
-    var running: [AppRow] { apps.filter(\.running) }
+    var ignored: [AppRow] { apps.filter { $0.ignored == true } }
+    /// Apps with their own controls: the ones that are open, and pinned ones even when they are not.
+    var listed: [AppRow] { apps.filter { ($0.running || $0.pinned == true) && $0.ignored != true } }
+    /// Closed apps with saved settings.
+    var away: [AppRow] { apps.filter { !$0.running && $0.pinned != true && $0.ignored != true } }
 
     /// Playing apps that come out of this output right now.
     func playing(on o: Output) -> [AppRow] {
@@ -154,7 +160,7 @@ final class Mixer: ObservableObject {
     private func front() -> AppRow? {
         guard let f = NSWorkspace.shared.frontmostApplication else { return nil }
         refresh()
-        return view.running.first { $0.id == f.bundleIdentifier || $0.path == f.bundleURL?.path }
+        return view.listed.first { $0.id == f.bundleIdentifier || $0.path == f.bundleURL?.path }
     }
 
     func perform(_ a: Action) {
@@ -253,8 +259,12 @@ struct AppRowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(app.name).fontWeight(.medium).lineLimit(1)
+                    if app.pinned == true {
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                    }
                     Spacer()
                     outputMenu
+                    moreMenu
                 }
                 HStack(spacing: 8) {
                     Button { mixer.toggleMute(app) } label: {
@@ -283,6 +293,19 @@ struct AppRowView: View {
             }
         }
         .padding(.vertical, 6)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Toggle("Pin to the top", isOn: Binding(
+                get: { app.pinned == true }, set: { mixer.command("pin", ["app": app.id, "on": $0]) }))
+            Button("Ignore this app") { mixer.command("ignore", ["app": app.id, "on": true]) }
+            Button("Back to normal") { mixer.command("reset_app", ["app": app.id]) }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityLabel("More for \(app.name)")
     }
 
     private var outputMenu: some View {
@@ -390,9 +413,9 @@ struct Panel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if mixer.view.needsPermission { PermissionNote() }
-            if mixer.view.running.isEmpty {
+            if mixer.view.listed.isEmpty {
                 Nothing()
-            } else if mixer.view.running.count > 6 {
+            } else if mixer.view.listed.count > 6 {
                 ScrollView { rows }.frame(height: 420)
             } else {
                 rows
@@ -422,7 +445,7 @@ struct Panel: View {
 
     private var rows: some View {
         VStack(spacing: 0) {
-            ForEach(mixer.view.running) { AppRowView(app: $0, mixer: mixer) }
+            ForEach(mixer.view.listed) { AppRowView(app: $0, mixer: mixer) }
         }
     }
 }
@@ -497,10 +520,10 @@ struct AppsPage: View {
     @ObservedObject var mixer: Mixer
 
     var body: some View {
-        let away = mixer.view.apps.filter { !$0.running }
+        let away = mixer.view.away, ignored = mixer.view.ignored
         if mixer.view.needsPermission { PermissionNote() }
-        if mixer.view.running.isEmpty { Nothing() }
-        ForEach(mixer.view.running) { AppRowView(app: $0, mixer: mixer) }
+        if mixer.view.listed.isEmpty { Nothing() }
+        ForEach(mixer.view.listed) { AppRowView(app: $0, mixer: mixer) }
         if !away.isEmpty {
             Divider()
             Text("Not running").font(.headline)
@@ -513,6 +536,19 @@ struct AppsPage: View {
                     Text(app.muted ? "Muted" : "\(Int((app.volume * 100).rounded()))%").foregroundStyle(.secondary)
                     Text(app.output?.name ?? "Default output").foregroundStyle(.secondary)
                     Button("Forget") { mixer.reset(app) }.controlSize(.small)
+                }
+            }
+        }
+        if !ignored.isEmpty {
+            Divider()
+            Text("Ignored").font(.headline)
+            Text("Volumutt never touches or listens to these apps.").font(.caption).foregroundStyle(.secondary)
+            ForEach(ignored) { app in
+                HStack {
+                    Image(nsImage: Icons.of(app)).resizable().frame(width: 24, height: 24).accessibilityHidden(true)
+                    Text(app.name)
+                    Spacer()
+                    Button("Stop ignoring") { mixer.command("ignore", ["app": app.id, "on": false]) }.controlSize(.small)
                 }
             }
         }
@@ -696,7 +732,7 @@ struct SettingsPage: View {
         ShortcutSettings()
         Button("Reset all apps…") { asking = true }
             .confirmationDialog("Put every app back to full volume on the default output?", isPresented: $asking) {
-                Button("Reset all apps", role: .destructive) { mixer.view.apps.forEach(mixer.reset) }
+                Button("Reset all apps", role: .destructive) { mixer.command("reset_sound") }
             }
         Divider()
         Text("Volumutt \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
