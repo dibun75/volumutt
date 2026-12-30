@@ -157,5 +157,10 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
   returned (0.2 s and 0.3 s in the last round). But the system's Bluetooth log shows one connection for the whole run and
   no disconnect until 16 s after the last round. The script asked for the AirPods back too soon. So this shows 20 clean
   output switches. The script now waits until macOS lists the headset as not connected, and counts only those rounds.
+- **Test 2, second try: 3 rounds failed because of the test player, then stopped.** This time the link really dropped. The
+  player that makes the hum had opened the AirPods directly and stopped for good when they went away, so the engine had
+  nothing to carry. The player now follows the default output, as ordinary apps do. Checked by moving the default output
+  to the monitor and back: sound continued by itself both times, with gaps of 51 and 35 ms while the player moved.
+- Arunav set this test to 10 rounds instead of 20.
 
 Tests 4 and 6: not run yet. Test 2 has to be repeated.

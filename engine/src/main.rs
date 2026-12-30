@@ -362,10 +362,15 @@ fn run(args: &[String]) -> Res<ExitCode> {
     }
 }
 
-fn tone(args: &[String]) -> Res<ExitCode> {
-    let freq: f64 = need(args, "--freq")?.parse()?;
-    let dev = find_device(opt(args, "--out"))?;
-    let mut t = Tone::new(freq, dev.rate, level(opt(args, "--db"))?);
+/// Plays the tone on one device until dropped.
+struct Playing {
+    io: IoProc,
+    dev: Device,
+    position: Arc<Snapshot>,
+}
+
+fn play(dev: Device, freq: f64, level: f64) -> Res<Playing> {
+    let mut t = Tone::new(freq, dev.rate, level);
     let position = Arc::new(Snapshot::default());
     let p2 = position.clone();
     let io = IoProc::new(dev.id, move |io| {
@@ -383,20 +388,43 @@ fn tone(args: &[String]) -> Res<ExitCode> {
         }
     })?;
     io.start()?;
+    Ok(Playing { io, dev, position })
+}
+
+fn tone(args: &[String]) -> Res<ExitCode> {
+    let freq: f64 = need(args, "--freq")?.parse()?;
+    let level = level(opt(args, "--db"))?;
+    let fixed = opt(args, "--out");
     let stop_after: Option<u64> = opt(args, "--seconds").and_then(|v| v.parse().ok());
+    let mut now = Some(play(find_device(fixed)?, freq, level)?);
     let begin = Instant::now();
+    let mut ticks = 0u32;
     loop {
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(100));
+        ticks += 1;
         if stop_after.is_some_and(|s| begin.elapsed().as_secs() >= s) {
-            io.stop();
+            now = None;
+            continue;
         }
-        let (h, p) = position.load().unwrap_or_default();
-        println!(
-            "host={h} pos={p} jumps={} over={} ppm={}",
-            io.stats.jumps.load(Relaxed),
-            io.stats.overloads.load(Relaxed),
-            io.stats.clock_ppm(dev.rate).unwrap_or(0.0)
-        );
+        // Without --out, move along when the default output changes, as ordinary apps do.
+        if fixed.is_none()
+            && let Ok(d) = hal::default_output()
+            && now
+                .as_ref()
+                .is_none_or(|p| p.dev.id != d.id || p.dev.rate != d.rate)
+        {
+            drop(now.take()); // stop on the old device first
+            now = play(d, freq, level).ok();
+        }
+        if let Some(p) = now.as_ref().filter(|_| ticks.is_multiple_of(10)) {
+            let (h, pos) = p.position.load().unwrap_or_default();
+            println!(
+                "host={h} pos={pos} jumps={} over={} ppm={}",
+                p.io.stats.jumps.load(Relaxed),
+                p.io.stats.overloads.load(Relaxed),
+                p.io.stats.clock_ppm(p.dev.rate).unwrap_or(0.0)
+            );
+        }
     }
 }
 

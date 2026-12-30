@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 cargo build --release --features rt-audit
 app="build/Volumutt Engine.app"
 mkdir -p "$app/Contents/MacOS"
+rm -f "$app/Contents/MacOS/volumutt-engine" # a new file, so a copy that is still running is not disturbed
 cp target/release/volumutt-engine "$app/Contents/MacOS/"
 cat > "$app/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
