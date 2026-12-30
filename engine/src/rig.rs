@@ -124,6 +124,7 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
             app: App::Pid(p.0.id() as i32),
             output: o.clone(),
             volume: 1.0,
+            control: true,
             check: Some((f, level(Some(db))?)),
         });
         players.push(p);
@@ -234,6 +235,7 @@ pub fn call(args: &[String]) -> Res<ExitCode> {
         app: App::Bundle(app.into()),
         output: opt(args, "--out").map(str::to_string),
         volume: 1.0,
+        control: true,
         check: None,
     };
     let engine = Engine::start(vec![spec], Box::new(say));
@@ -300,6 +302,85 @@ pub fn kill(args: &[String]) -> Res<ExitCode> {
     }
     println!("finished. The hum stops now.");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Drives the same code as the menu bar app, and measures what really comes out.
+pub fn mix() -> Res<ExitCode> {
+    use volumutt_engine::mixer::Mixer;
+    const ME: &str = "dev.volumutt.engine"; // our own helper plays the part of the app
+    let path = std::env::temp_dir().join(format!("volumutt-mix-{}.json", std::process::id()));
+    let start = || Mixer::start(path.clone(), Box::new(|_, m| println!("  {} {m}", clock())));
+    let dev = hal::default_output()?;
+    let mut good = true;
+    let mut say = |ok: bool, what: String| {
+        good &= ok;
+        println!("{} {what}", if ok { "PASS" } else { "FAIL" });
+    };
+    // What we send to the speaker, compared with the tone at `gain`. `None` means nothing at all.
+    let measure = |gain: f64| -> Option<(f64, u64)> {
+        let me = hal::processes()
+            .into_iter()
+            .find(|p| p.pid == std::process::id() as i32 && p.playing)?;
+        let tap = Tap::on_device(&[me.id], &dev.uid).ok()?;
+        let l = listen(tap, &dev, 997.0, LEVEL * gain).ok()?;
+        std::thread::sleep(Duration::from_millis(500));
+        let before = l.found.load();
+        std::thread::sleep(Duration::from_millis(1500));
+        let after = l.found.load();
+        Some((after.level, after.clicks - before.clicks))
+    };
+    let near = |m: &Option<(f64, u64)>| m.is_some_and(|(l, c)| (l - 1.0).abs() < 0.05 && c == 0);
+
+    let _tone = helper(&strings(&["tone", "--freq", "997"]), Stdio::null())?;
+    let m = start();
+    m.set_visible(true);
+    std::thread::sleep(Duration::from_secs(2));
+    say(m.view().contains(ME), "a playing app is listed".into());
+    say(
+        measure(1.0).is_none(),
+        "an unchanged app is left alone".into(),
+    );
+
+    m.set_volume(ME, 0.5);
+    std::thread::sleep(Duration::from_secs(2));
+    let r = measure(0.25);
+    say(
+        near(&r),
+        format!("slider at 50% plays at a quarter of the level: {r:?}"),
+    );
+
+    drop(m); // quit and open again
+    std::thread::sleep(Duration::from_millis(500));
+    say(
+        measure(1.0).is_none(),
+        "after quitting we play nothing".into(),
+    );
+    let m = start();
+    std::thread::sleep(Duration::from_secs(2));
+    let r = measure(0.25);
+    say(
+        near(&r),
+        format!("the volume is back after a restart: {r:?}"),
+    );
+
+    m.set_volume(ME, 1.0);
+    std::thread::sleep(Duration::from_secs(1));
+    let r = measure(1.0);
+    say(
+        near(&r),
+        format!("slider at 100% plays at the full level: {r:?}"),
+    );
+    std::thread::sleep(Duration::from_secs(5));
+    say(measure(1.0).is_none(), "and then lets go of the app".into());
+
+    drop(m);
+    let _ = std::fs::remove_file(&path);
+    println!("RESULT: {}", if good { "passed" } else { "FAILED" });
+    Ok(if good {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 #[cfg(test)]

@@ -1,0 +1,529 @@
+//! The app's logic: which apps to show, what the user chose for each, and which routes that needs.
+//!
+//! An app the user has not changed gets no route, so its sound never passes through us.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::apps::{self, Owner};
+use crate::engine::{App, Engine, Hearing, Report, RouteShared, RouteSpec};
+use crate::hal;
+
+/// Keep a route this long after the user returns an app to normal, so a slider passing 100% doesn't interrupt it.
+const LET_GO: Duration = Duration::from_secs(5);
+const SAVE_AFTER: Duration = Duration::from_millis(500);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Output {
+    pub uid: String,
+    pub name: String,
+}
+
+/// Whether an earlier run heard another app. Doesn't touch the file.
+pub fn heard_before(path: &Path) -> Result<bool, String> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => serde_json::from_str(&t)
+            .map(|s: Settings| s.heard)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Some monitors appear twice under one name. Number the later ones, so people can tell them apart.
+fn number_doubles(outputs: &mut [Output]) {
+    for i in (1..outputs.len()).rev() {
+        let same = outputs[..i]
+            .iter()
+            .filter(|o| o.name == outputs[i].name)
+            .count();
+        if same > 0 {
+            outputs[i].name += &format!(" ({})", same + 1);
+        }
+    }
+}
+
+/// What the user chose for one app.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    pub name: String,
+    /// Slider position from 0 to 1.
+    pub volume: f32,
+    pub muted: bool,
+    /// `None` follows the Mac's default output.
+    pub output: Option<Output>,
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            volume: 1.0,
+            muted: false,
+            output: None,
+        }
+    }
+}
+
+impl Choice {
+    /// Nothing changed, so macOS can play the app by itself.
+    fn is_plain(&self) -> bool {
+        self.volume >= 1.0 && !self.muted && self.output.is_none()
+    }
+
+    /// Ears hear loudness roughly in ratios. Squaring makes the middle of the slider sound like about half.
+    fn gain(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            self.volume * self.volume
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    /// Sound from another app reached us before, so macOS has given permission.
+    heard: bool,
+    apps: BTreeMap<String, Choice>,
+}
+
+impl Settings {
+    /// A missing file means defaults. An unreadable one is set aside, never overwritten.
+    fn load(path: &Path) -> Self {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let mut s: Self = serde_json::from_str(&text).unwrap_or_else(|e| {
+            eprintln!("settings are damaged ({e}), starting fresh");
+            let _ = std::fs::rename(path, path.with_extension("damaged.json"));
+            Self::default()
+        });
+        for c in s.apps.values_mut() {
+            c.volume = crate::dsp::Gain::clamp(c.volume);
+        }
+        s
+    }
+
+    /// Writes a new file and swaps it in, so a crash never leaves half a file.
+    fn save(&self, path: &Path) -> std::io::Result<()> {
+        let mut s = self.clone();
+        s.apps.retain(|_, c| !c.is_plain());
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let new = path.with_extension("new");
+        std::fs::write(&new, serde_json::to_string_pretty(&s)?)?;
+        std::fs::rename(new, path)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Need {
+    Nothing,
+    /// Only for the level meter.
+    Listen,
+    Control,
+}
+
+fn need(plain: bool, let_go: bool, meter: bool) -> Need {
+    if !plain || !let_go {
+        Need::Control
+    } else if meter {
+        Need::Listen
+    } else {
+        Need::Nothing
+    }
+}
+
+struct Row {
+    owner: Arc<Owner>,
+    playing: bool,
+}
+
+struct Slot {
+    id: usize,
+    shared: Arc<RouteShared>,
+    need: Need,
+    output: Option<String>,
+    plain_since: Option<Instant>,
+}
+
+#[derive(Default)]
+struct State {
+    settings: Settings,
+    changed: Option<Instant>,
+    rows: BTreeMap<String, Row>,
+    slots: HashMap<String, Slot>,
+    next_id: usize,
+    outputs: Vec<Output>,
+    default_uid: String,
+    visible: bool,
+}
+
+struct Inner {
+    engine: Engine,
+    hearing: Arc<Hearing>,
+    state: Mutex<State>,
+    path: PathBuf,
+    stop: AtomicBool,
+}
+
+/// Everything behind the interface. Dropping it saves the settings and gives all sound back to macOS.
+pub struct Mixer {
+    inner: Arc<Inner>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[derive(Serialize)]
+struct AppView<'a> {
+    id: &'a str,
+    name: &'a str,
+    path: &'a str,
+    playing: bool,
+    volume: f32,
+    muted: bool,
+    output: Option<&'a Output>,
+    /// The chosen output is not connected, so the default is used until it returns.
+    output_missing: bool,
+    /// Loudest sample since the last look, after our volume.
+    level: f32,
+}
+
+#[derive(Serialize)]
+struct View<'a> {
+    apps: Vec<AppView<'a>>,
+    outputs: &'a [Output],
+    default_output: &'a str,
+    needs_permission: bool,
+}
+
+impl Mixer {
+    pub fn start(path: PathBuf, report: Report) -> Self {
+        if let Err(e) = hal::allow_sleep() {
+            eprintln!("{e}");
+        }
+        let settings = Settings::load(&path);
+        let hearing = Arc::new(Hearing::default());
+        hearing.trusted.store(settings.heard, Relaxed);
+        let inner = Arc::new(Inner {
+            engine: Engine::start_with(hearing.clone(), report),
+            hearing,
+            state: Mutex::new(State {
+                settings,
+                ..State::default()
+            }),
+            path,
+            stop: AtomicBool::new(false),
+        });
+        // Routes for saved apps exist from the start, so an app is at its volume when it opens.
+        {
+            let mut s = inner.state.lock().unwrap();
+            let ids: Vec<String> = s.settings.apps.keys().cloned().collect();
+            ids.iter().for_each(|id| s.sync(id, &inner));
+        }
+        let i = inner.clone();
+        let thread = std::thread::spawn(move || {
+            while !i.stop.load(Relaxed) {
+                let visible = i.refresh();
+                std::thread::park_timeout(Duration::from_millis(if visible { 250 } else { 1000 }));
+            }
+        });
+        Self {
+            inner,
+            thread: Some(thread),
+        }
+    }
+
+    /// Whether the interface is on screen. Level meters for unchanged apps only run while it is.
+    pub fn set_visible(&self, visible: bool) {
+        self.inner.state.lock().unwrap().visible = visible;
+        self.wake();
+    }
+
+    pub fn set_volume(&self, app: &str, volume: f32) {
+        self.change(app, |c| c.volume = crate::dsp::Gain::clamp(volume));
+    }
+
+    pub fn set_muted(&self, app: &str, muted: bool) {
+        self.change(app, |c| c.muted = muted);
+    }
+
+    pub fn set_output(&self, app: &str, uid: Option<&str>) {
+        let known = {
+            let s = self.inner.state.lock().unwrap();
+            uid.and_then(|u| s.outputs.iter().find(|o| o.uid == u).cloned())
+        };
+        if uid.is_none() || known.is_some() {
+            self.change(app, |c| c.output = known);
+        }
+    }
+
+    /// The whole interface as JSON.
+    pub fn view(&self) -> String {
+        let s = self.inner.state.lock().unwrap();
+        let plain = Choice::default();
+        let mut apps: Vec<AppView> = s
+            .rows
+            .iter()
+            .map(|(id, r)| {
+                let c = s.settings.apps.get(id).unwrap_or(&plain);
+                let level = s.slots.get(id).map_or(0.0, |x| x.shared.take_peak());
+                AppView {
+                    id,
+                    name: &r.owner.name,
+                    path: &r.owner.path,
+                    playing: r.playing,
+                    volume: c.volume,
+                    muted: c.muted,
+                    output: c.output.as_ref(),
+                    output_missing: c
+                        .output
+                        .as_ref()
+                        .is_some_and(|o| !s.outputs.iter().any(|x| x.uid == o.uid)),
+                    level: level * c.gain(),
+                }
+            })
+            .collect();
+        apps.sort_by_key(|a| a.name.to_lowercase());
+        serde_json::to_string(&View {
+            apps,
+            outputs: &s.outputs,
+            default_output: &s.default_uid,
+            needs_permission: self.inner.hearing.doubt.load(Relaxed),
+        })
+        .unwrap_or_default()
+    }
+
+    fn change(&self, app: &str, f: impl FnOnce(&mut Choice)) {
+        let mut s = self.inner.state.lock().unwrap();
+        let name = s.rows.get(app).map(|r| r.owner.name.clone());
+        let c = s.settings.apps.entry(app.to_string()).or_default();
+        if let Some(n) = name {
+            c.name = n;
+        }
+        f(c);
+        s.changed = Some(Instant::now());
+        s.sync(app, &self.inner);
+    }
+
+    fn wake(&self) {
+        if let Some(t) = &self.thread {
+            t.thread().unpark();
+        }
+    }
+}
+
+impl Drop for Mixer {
+    fn drop(&mut self) {
+        self.inner.stop.store(true, Relaxed);
+        self.wake();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        self.inner.save();
+    }
+}
+
+impl Inner {
+    /// Looks at what is running and updates routes. Returns whether the interface is on screen.
+    fn refresh(&self) -> bool {
+        // Ask macOS before taking the lock, because the interface waits for it.
+        let processes = hal::processes();
+        apps::forget_all_but(&processes);
+        let mut outputs: Vec<Output> = hal::output_devices()
+            .into_iter()
+            .map(|d| Output {
+                uid: d.uid,
+                name: d.name,
+            })
+            .collect();
+        number_doubles(&mut outputs);
+        let default = hal::default_output().map(|d| d.uid).unwrap_or_default();
+        let me = std::process::id() as i32;
+        let mut now: BTreeMap<String, Row> = BTreeMap::new();
+        for p in processes.iter().filter(|p| p.pid != me) {
+            if let Some(owner) = apps::owner(p.pid) {
+                now.entry(owner.id.clone())
+                    .or_insert(Row {
+                        owner,
+                        playing: false,
+                    })
+                    .playing |= p.playing;
+            }
+        }
+
+        let mut s = self.state.lock().unwrap();
+        // Many apps open an audio connection and never play. Show an app once it has played or been changed.
+        now.retain(|id, r| {
+            r.playing || s.rows.contains_key(id) || s.settings.apps.contains_key(id)
+        });
+        s.rows = now;
+        s.outputs = outputs;
+        s.default_uid = default;
+        let mut ids: Vec<String> = s.rows.keys().chain(s.slots.keys()).cloned().collect();
+        ids.sort();
+        ids.dedup();
+        ids.iter().for_each(|id| s.sync(id, self));
+        let trusted = self.hearing.trusted.load(Relaxed);
+        if s.settings.heard != trusted {
+            s.settings.heard = trusted;
+            s.changed = Some(Instant::now());
+        }
+        let save = s.changed.is_some_and(|t| t.elapsed() > SAVE_AFTER);
+        let visible = s.visible;
+        drop(s);
+        if save {
+            self.save();
+        }
+        visible
+    }
+
+    fn save(&self) {
+        let mut s = self.state.lock().unwrap();
+        if s.changed.take().is_none() {
+            return;
+        }
+        let settings = s.settings.clone();
+        drop(s);
+        if let Err(e) = settings.save(&self.path) {
+            eprintln!("could not save the settings: {e}");
+        }
+    }
+}
+
+impl State {
+    /// Gives one app the route it needs now, or takes it away.
+    fn sync(&mut self, id: &str, inner: &Inner) {
+        let choice = self.settings.apps.get(id).cloned().unwrap_or_default();
+        let plain = choice.is_plain();
+        let playing = self.rows.get(id).is_some_and(|r| r.playing);
+        let slot = self.slots.get_mut(id);
+        let let_go = match slot {
+            Some(s) if plain && s.need == Need::Control => {
+                s.plain_since.get_or_insert_with(Instant::now).elapsed() > LET_GO
+            }
+            Some(s) => {
+                s.plain_since = None;
+                true
+            }
+            None => true,
+        };
+        // Listening before the permission is known would ask for it at a surprising moment.
+        let meter = self.visible && playing && inner.hearing.trusted.load(Relaxed);
+        let need = need(plain, let_go, meter);
+        if need == Need::Nothing {
+            if let Some(s) = self.slots.remove(id) {
+                inner.engine.remove(s.id);
+            }
+            return;
+        }
+        let output = choice.output.as_ref().map(|o| o.uid.clone());
+        let new_id = self.next_id;
+        let mut fresh = false;
+        let slot = self.slots.entry(id.to_string()).or_insert_with(|| {
+            fresh = true;
+            Slot {
+                id: new_id,
+                shared: Arc::default(),
+                need,
+                output: output.clone(),
+                plain_since: None,
+            }
+        });
+        if fresh {
+            self.next_id += 1;
+        }
+        if fresh || slot.need != need || slot.output != output {
+            slot.need = need;
+            slot.output = output.clone();
+            let spec = RouteSpec {
+                app: App::Owner(id.to_string()),
+                output,
+                volume: choice.gain(),
+                control: need == Need::Control,
+                check: None,
+            };
+            inner.engine.set(slot.id, spec, &slot.shared);
+        } else {
+            slot.shared.set_volume(choice.gain());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("volumutt-test-{}-{name}.json", std::process::id()))
+    }
+
+    #[test]
+    fn settings_survive_a_restart_and_leave_out_unchanged_apps() {
+        let p = temp("restart");
+        let mut s = Settings {
+            heard: true,
+            ..Settings::default()
+        };
+        let quiet = Choice {
+            volume: 0.25,
+            output: Some(Output {
+                uid: "u".into(),
+                name: "Headset".into(),
+            }),
+            ..Choice::default()
+        };
+        s.apps.insert("a".into(), quiet.clone());
+        s.apps.insert("b".into(), Choice::default());
+        s.save(&p).unwrap();
+        let back = Settings::load(&p);
+        assert!(back.heard && back.apps.len() == 1);
+        assert_eq!(back.apps["a"], quiet);
+        std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn damaged_settings_are_kept_aside_and_volumes_stay_in_range() {
+        let p = temp("damaged");
+        std::fs::write(&p, "{ half a fi").unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        let aside = p.with_extension("damaged.json");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ half a fi");
+        std::fs::write(&p, r#"{"apps":{"a":{"volume":7}}}"#).unwrap();
+        assert_eq!(Settings::load(&p).apps["a"].volume, 1.0);
+        std::fs::remove_file(p).unwrap();
+        std::fs::remove_file(aside).unwrap();
+    }
+
+    #[test]
+    fn equal_names_get_numbers() {
+        let mut v = ["A", "B", "A", "A"].map(|n| Output {
+            uid: String::new(),
+            name: n.into(),
+        });
+        number_doubles(&mut v);
+        assert_eq!(v.map(|o| o.name), ["A", "B", "A (2)", "A (3)"]);
+    }
+
+    #[test]
+    fn unchanged_apps_are_left_alone() {
+        assert_eq!(need(true, true, false), Need::Nothing);
+        assert_eq!(need(true, true, true), Need::Listen);
+        assert_eq!(need(true, false, false), Need::Control);
+        assert_eq!(need(false, true, false), Need::Control);
+        let c = Choice {
+            volume: 0.5,
+            ..Choice::default()
+        };
+        assert!(!c.is_plain() && c.gain() == 0.25);
+        assert_eq!(Choice { muted: true, ..c }.gain(), 0.0);
+    }
+}

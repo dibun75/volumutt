@@ -32,7 +32,8 @@ const HELP: &str = "volumutt-engine, the Volumutt sound engine
                               tests 2 and 3: does sound come back after a reconnect or a sleep?
   call --app BUNDLE --minutes N
                               test 4: carry a call app's sound and watch its delay
-  kill --rounds N             test 5: kill the engine during playback";
+  kill --rounds N             test 5: kill the engine during playback
+  mix                         test the app's logic with a very quiet tone: volume, mute, saved settings, letting go";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
         Some("kill") => rig::kill(&args[1..]),
         Some("recover") => rig::recover(&args[1..]),
         Some("call") => rig::call(&args[1..]),
+        Some("mix") => rig::mix(),
         Some("soak") => soak(&args[1..]),
         _ => {
             println!("{HELP}");
@@ -285,6 +287,7 @@ fn parse_route(s: &str) -> Res<RouteSpec> {
         app,
         output: out,
         volume: vol / 100.0,
+        control: true,
         check: None,
     })
 }

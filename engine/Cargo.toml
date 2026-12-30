@@ -6,6 +6,9 @@ license = "Apache-2.0"
 publish = false
 description = "Per-app volume and routing for macOS, built on Core Audio process taps"
 
+[lib]
+crate-type = ["rlib", "staticlib"]
+
 [features]
 # Counts memory allocations made on the audio thread. Used by the tests and the soak run.
 rt-audit = []
@@ -17,3 +20,5 @@ objc2-core-audio = "0.3"
 objc2-core-audio-types = "0.3"
 objc2-core-foundation = "0.3"
 objc2-foundation = "0.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"

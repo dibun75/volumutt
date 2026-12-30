@@ -1,12 +1,13 @@
 //! Keeps each routed app connected to its output while apps, devices and sleep come and go. Runs outside the audio path.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use objc2_core_audio::*;
 
+use crate::apps;
 use crate::dsp::Gain;
 use crate::hal::{self, Aggregate, Device, Id, IoProc, IoStats, Listener, Process, Tap};
 use crate::rt::Snapshot;
@@ -25,6 +26,8 @@ pub enum App {
     Pid(i32),
     /// The app with this bundle id and its helpers, such as `com.google.Chrome.helper`.
     Bundle(String),
+    /// Every process that belongs to the app with this [`apps::Owner`] id.
+    Owner(String),
 }
 
 impl App {
@@ -35,6 +38,11 @@ impl App {
                 .bundle
                 .strip_prefix(b.as_str())
                 .is_some_and(|r| r.is_empty() || r.starts_with('.')),
+            // Never ourselves: our own output would come round again.
+            App::Owner(id) => {
+                p.pid != std::process::id() as i32
+                    && apps::owner(p.pid).is_some_and(|o| o.id == *id)
+            }
         }
     }
 }
@@ -45,6 +53,8 @@ pub struct RouteSpec {
     /// Output device UID. `None` follows the Mac's default. A missing device also falls back to the default.
     pub output: Option<String>,
     pub volume: f32,
+    /// `false` only measures the app's level and leaves its sound alone.
+    pub control: bool,
     /// For tests: the (frequency, amplitude) this app is known to play, checked just before output.
     pub check: Option<(f64, f64)>,
 }
@@ -53,6 +63,8 @@ pub struct RouteSpec {
 #[derive(Default)]
 pub struct RouteShared {
     volume: AtomicU32,
+    /// Loudest input sample since the last [`take_peak`](Self::take_peak).
+    peak: AtomicU32,
     /// Frames of input that held any sound since the last start.
     pub heard: AtomicU64,
     pub clicks: AtomicU64,
@@ -70,6 +82,21 @@ impl RouteShared {
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Relaxed))
     }
+    pub fn take_peak(&self) -> f32 {
+        f32::from_bits(self.peak.swap(0, Relaxed))
+    }
+}
+
+/// Whether macOS lets us hear other apps. Without the permission a tap gives silence, and muting an app through it would
+/// silence that app. So until sound has been heard once, routes only listen and the app keeps playing by itself.
+#[derive(Default)]
+pub struct Hearing {
+    /// Good enough to take over an app. May come from an earlier run.
+    pub trusted: AtomicBool,
+    /// Proven since we started.
+    pub proven: AtomicBool,
+    /// An app has been playing for a while and we heard nothing.
+    pub doubt: AtomicBool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +107,8 @@ struct Wanted {
 
 struct Live {
     built_for: Wanted,
+    /// The app is muted and we play it instead.
+    control: bool,
     io: IoProc,
     // Dropped after `io`, which uses it.
     agg: Aggregate,
@@ -91,6 +120,7 @@ struct Live {
 }
 
 struct Route {
+    id: usize,
     spec: RouteSpec,
     shared: Arc<RouteShared>,
     live: Option<Live>,
@@ -101,8 +131,10 @@ struct Route {
     retry_at: Instant,
 }
 
-pub enum Event {
+enum Event {
     Changed,
+    Set(usize, RouteSpec, Arc<RouteShared>),
+    Remove(usize),
     Stop,
 }
 
@@ -116,33 +148,41 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// For callers that have checked the permission themselves.
     pub fn start(specs: Vec<RouteSpec>, report: Report) -> Self {
+        let hearing = Hearing::default();
+        hearing.trusted.store(true, Relaxed);
+        hearing.proven.store(true, Relaxed);
+        let mut e = Self::start_with(Arc::new(hearing), report);
+        for (i, spec) in specs.into_iter().enumerate() {
+            let shared = Arc::new(RouteShared::default());
+            e.set(i, spec, &shared);
+            e.routes.push(shared);
+        }
+        e
+    }
+
+    /// Starts without routes. Add them with [`set`](Self::set).
+    pub fn start_with(hearing: Arc<Hearing>, report: Report) -> Self {
         let (tx, rx) = channel();
-        let mut routes: Vec<Route> = specs
-            .into_iter()
-            .map(|spec| {
-                let shared = Arc::new(RouteShared::default());
-                shared.set_volume(spec.volume);
-                Route {
-                    spec,
-                    shared,
-                    live: None,
-                    last_playing: None,
-                    silent_since: None,
-                    asked_permission: false,
-                    failures: 0,
-                    retry_at: Instant::now(),
-                }
-            })
-            .collect();
-        let shared = routes.iter().map(|r| r.shared.clone()).collect();
         let wake = tx.clone();
-        let thread = std::thread::spawn(move || supervise(&mut routes, &rx, &wake, &report));
+        let thread = std::thread::spawn(move || supervise(&rx, &wake, &hearing, &report));
         Self {
             tx,
             thread: Some(thread),
-            routes: shared,
+            routes: Vec::new(),
         }
+    }
+
+    /// Adds route `id`, or changes it. For the volume alone, [`RouteShared::set_volume`] is enough.
+    pub fn set(&self, id: usize, spec: RouteSpec, shared: &Arc<RouteShared>) {
+        shared.set_volume(spec.volume);
+        let _ = self.tx.send(Event::Set(id, spec, shared.clone()));
+    }
+
+    /// Hands the app's sound back to macOS.
+    pub fn remove(&self, id: usize) {
+        let _ = self.tx.send(Event::Remove(id));
     }
 }
 
@@ -162,7 +202,31 @@ fn waker(tx: &Sender<Event>) -> impl Fn() + Send + Sync + 'static {
     }
 }
 
-fn supervise(routes: &mut [Route], rx: &Receiver<Event>, tx: &Sender<Event>, report: &Report) {
+/// Returns `false` when the engine has to stop.
+fn handle(e: Event, routes: &mut Vec<Route>) -> bool {
+    match e {
+        Event::Stop => return false,
+        Event::Changed => {}
+        Event::Remove(id) => routes.retain(|r| r.id != id),
+        Event::Set(id, spec, shared) => match routes.iter_mut().find(|r| r.id == id) {
+            Some(r) => r.spec = spec,
+            None => routes.push(Route {
+                id,
+                spec,
+                shared,
+                live: None,
+                last_playing: None,
+                silent_since: None,
+                asked_permission: false,
+                failures: 0,
+                retry_at: Instant::now(),
+            }),
+        },
+    }
+    true
+}
+
+fn supervise(rx: &Receiver<Event>, tx: &Sender<Event>, hearing: &Hearing, report: &Report) {
     let _system: Vec<_> = [
         kAudioHardwarePropertyDevices,
         kAudioHardwarePropertyDefaultOutputDevice,
@@ -172,6 +236,7 @@ fn supervise(routes: &mut [Route], rx: &Receiver<Event>, tx: &Sender<Event>, rep
     .into_iter()
     .filter_map(|p| Listener::system(p, waker(tx)).ok())
     .collect();
+    let mut routes: Vec<Route> = Vec::new();
     let mut offset = sleep_offset();
     loop {
         // Just woke up: try again at once instead of sitting out a wait from before the sleep.
@@ -183,25 +248,35 @@ fn supervise(routes: &mut [Route], rx: &Receiver<Event>, tx: &Sender<Event>, rep
             }
         }
         offset = now;
-        let processes = hal::processes();
-        let devices = hal::output_devices();
-        let default = hal::default_output().ok();
-        for (i, r) in routes.iter_mut().enumerate() {
-            r.update(&processes, &devices, default.as_ref(), tx, &|m: &str| {
-                report(i, m)
-            });
+        if !routes.is_empty() {
+            let processes = hal::processes();
+            apps::forget_all_but(&processes);
+            let devices = hal::output_devices();
+            let default = hal::default_output().ok();
+            for r in routes.iter_mut() {
+                let id = r.id;
+                r.update(
+                    &processes,
+                    &devices,
+                    default.as_ref(),
+                    tx,
+                    hearing,
+                    &|m: &str| report(id, m),
+                );
+            }
         }
         match rx.recv_timeout(TICK) {
-            Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-            Ok(Event::Changed) => {
-                // Changes come in bursts. Take them all at once.
-                while let Ok(e) = rx.try_recv() {
-                    if matches!(e, Event::Stop) {
-                        return;
-                    }
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {}
+            // Changes come in bursts. Take them all at once.
+            Ok(e) => {
+                if !std::iter::once(e)
+                    .chain(rx.try_iter())
+                    .all(|e| handle(e, &mut routes))
+                {
+                    return;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
         }
     }
 }
@@ -238,6 +313,7 @@ impl Route {
         devices: &[Device],
         default: Option<&Device>,
         tx: &Sender<Event>,
+        hearing: &Hearing,
         say: &dyn Fn(&str),
     ) {
         let now = Instant::now();
@@ -265,8 +341,14 @@ impl Route {
         }
         let should_run = self.last_playing.is_some_and(|t| now - t < LINGER);
 
+        let control = self.spec.control && hearing.trusted.load(Relaxed);
         let mut why = match &self.live {
             None => Some("connecting"),
+            Some(l) if l.control != control => Some(if control {
+                "taking over"
+            } else {
+                "only listening"
+            }),
             Some(l) if l.built_for.device != wanted.device => Some("output changed"),
             Some(l) if l.built_for.processes != wanted.processes => Some("app processes changed"),
             Some(l) if l.agg.rate().is_ok_and(|r| r != l.rate) => Some("sample rate changed"),
@@ -296,7 +378,7 @@ impl Route {
                 wanted.device.name, wanted.device.rate
             ));
             // Build the new route first. Its tap already mutes the app, so nothing slips out at full volume.
-            match self.build(wanted, tx) {
+            match self.build(wanted, control, tx) {
                 Ok(l) => {
                     self.drop_live();
                     *self.shared.io.lock().unwrap() =
@@ -331,15 +413,24 @@ impl Route {
         // Without permission a tap gives silence, not an error. Say so instead of staying quiet.
         if self.shared.heard.load(Relaxed) > 0 {
             self.silent_since = None;
-        } else if !self.asked_permission
-            && self
-                .silent_since
-                .is_some_and(|t| now - t > Duration::from_secs(5))
+            hearing.proven.store(true, Relaxed);
+            hearing.trusted.store(true, Relaxed);
+            hearing.doubt.store(false, Relaxed);
+        } else if self
+            .silent_since
+            .is_some_and(|t| now - t > Duration::from_secs(5))
         {
-            self.asked_permission = true;
-            say(
-                "only silence so far. If the app should be audible, run `volumutt-engine check` to test the permission",
-            );
+            if !hearing.proven.load(Relaxed) {
+                // Perhaps the permission was withdrawn since the last run. Stop muting until sound proves otherwise.
+                hearing.trusted.store(false, Relaxed);
+                hearing.doubt.store(true, Relaxed);
+            }
+            if !self.asked_permission {
+                self.asked_permission = true;
+                say(
+                    "only silence so far. If the app should be audible, run `volumutt-engine check` to test the permission",
+                );
+            }
         }
     }
 
@@ -355,8 +446,8 @@ impl Route {
         say(&format!("{e}, trying again in {} ms", wait.as_millis()));
     }
 
-    fn build(&self, wanted: Wanted, tx: &Sender<Event>) -> hal::Result<Live> {
-        let tap = Tap::stereo(&wanted.processes, true)?;
+    fn build(&self, wanted: Wanted, control: bool, tx: &Sender<Event>) -> hal::Result<Live> {
+        let tap = Tap::stereo(&wanted.processes, control)?;
         let agg = Aggregate::new(&wanted.device, tap)?;
         let rate = agg.rate()?;
         let mut gain = Gain::new(rate, 20.0);
@@ -368,8 +459,15 @@ impl Route {
         let io = IoProc::new(agg.id, move |io| {
             let (total, in_time) = (io.out_channels(), io.in_time);
             let (input, ch) = io.tap_input();
-            if input.iter().any(|s| *s != 0.0) {
+            let peak = input.iter().fold(0f32, |m, s| m.max(s.abs()));
+            if peak > 0.0 {
                 shared.heard.fetch_add((input.len() / ch) as u64, Relaxed);
+                // The bits of positive numbers sort like the numbers themselves.
+                shared.peak.fetch_max(peak.to_bits(), Relaxed);
+            }
+            if !control {
+                io.outputs().for_each(|o| o.data.fill(0.0));
+                return;
             }
             gain.render(shared.volume(), input, ch, io.outputs(), total);
             if let Some(c) = &mut checker
@@ -412,6 +510,7 @@ impl Route {
             .collect();
         Ok(Live {
             built_for: wanted,
+            control,
             io,
             agg,
             rate,

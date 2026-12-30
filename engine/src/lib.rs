@@ -1,6 +1,10 @@
+pub mod apps;
+pub mod doctor;
 pub mod dsp;
 pub mod engine;
+pub mod ffi;
 pub mod hal;
+pub mod mixer;
 pub mod rt;
 pub mod tone;
 
