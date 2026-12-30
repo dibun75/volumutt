@@ -28,6 +28,8 @@ if [ "$womp" = 1 ]; then
   trap restore EXIT
   trap 'exit 1' INT TERM HUP
   sudo pmset -a womp 0 || exit 1
+  echo "Giving the change 15 seconds to take effect." # without this, the first sleep was cut short twice
+  sleep 15
 fi
 
 # When the Mac last went to sleep or woke, in seconds.

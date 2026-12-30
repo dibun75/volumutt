@@ -3,7 +3,7 @@
 Question: can a Rust engine built on Core Audio process taps change one app's volume, or move it to another output, reliably
 enough to build a product on? This file holds the plan, written before the code, and then every result, good or bad.
 
-**Status: engine built, short trials clean. No go or stop yet: tests 2 and 5 passed, tests 1, 3 and 4 still have to be finished.**
+**Status: engine built, short trials clean. No go or stop yet: tests 2 and 5 passed, test 3 passed on the Mac mini, tests 1 and 4 still have to be run.**
 
 ## Rival check
 
@@ -165,5 +165,11 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
 - **Test 2, AirPods, third try: passed, 10 of 10,** counting only rounds where macOS listed the AirPods as not connected.
   In the last round the sound moved to the speakers after 0.2 s and was back in the AirPods 0.5 s after they reappeared.
   The system's Bluetooth log shows a disconnect for each of the 10 rounds.
+- **Test 3, three more rounds on the improved engine: 2 counted and passed.** Round 1 did not count: a network packet woke
+  the Mac after 2 s, just after "Wake for network access" was switched off. Sound came back there too. Restarts while
+  falling asleep now slow down as intended.
+- **Test 3 on the Mac mini: passed.** In all, 23 wake-ups and no failure: sound returned by itself every time, within 1.4 s
+  on the speakers and 2.8 s on the monitor. 21 of them followed a real sleep and count (19 on the first version, 2 on the
+  improved one). The other 2 slept under 5 s. The MacBook Pro, with the lid closed, is still to do.
 
 Tests 4 and 6: not run yet.
