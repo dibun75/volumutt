@@ -26,7 +26,7 @@ const HELP: &str = "volumutt-engine, the Volumutt sound engine
       --vary SECONDS          test: change the volume every SECONDS between VOLUME and half of it
   tone --freq HZ [--out UID]  test: play a very quiet tone
       --seconds N             then stop playing but stay open
-  soak --a UID --b UID --minutes N --log FILE
+  soak --a UID --b UID --minutes N --log FILE [--source UID]
                               test 1: two tones to two outputs, checked sample by sample
   recover --unplug UID | --sleep   --rounds N
                               tests 2 and 3: does sound come back after a reconnect or a sleep?
@@ -456,12 +456,22 @@ fn soak(args: &[String]) -> Res<ExitCode> {
     let minutes: u64 = need(args, "--minutes")?.parse()?;
     let mut log = std::fs::File::create(need(args, "--log")?)?;
     let freqs = [997.0, 1499.0];
-    let src = hal::default_output()?;
+    let src = find_device(opt(args, "--source"))?;
     let rate = src.rate;
+    let out_rates = [
+        find_device(Some(&outs[0]))?.rate,
+        find_device(Some(&outs[1]))?.rate,
+    ];
 
     let mut tones = Vec::new();
     for f in freqs {
-        tones.push(watch(strings(&["tone", "--freq", &f.to_string()]))?);
+        tones.push(watch(strings(&[
+            "tone",
+            "--freq",
+            &f.to_string(),
+            "--out",
+            &src.uid,
+        ]))?);
     }
     let mut run_args = strings(&["run", "--stats", "--check", "997,1499"]);
     for (t, o) in tones.iter().zip(&outs) {
@@ -544,16 +554,17 @@ fn soak(args: &[String]) -> Res<ExitCode> {
             let t = tones[i].1.lock().unwrap().clone();
             let c = checks[i].1.lock().unwrap().clone();
             // Delay between the tone leaving its app and being heard at a point, known up to whole cycles.
-            let cycle = rate / freqs[i];
+            let cycle = 1.0 / freqs[i];
             let mut delay = |n: usize, host: f64, pos: f64| {
-                let at = g(&t, "pos") + (host - g(&t, "host")) * rate * (1.0 + g(&t, "ppm") / 1e6);
-                let raw = at - pos;
+                // Seconds of tone played so far, at the source and at the listener. The two can differ in sample rate.
+                let at = g(&t, "pos") / rate + (host - g(&t, "host")) * (1.0 + g(&t, "ppm") / 1e6);
+                let raw = at - pos / out_rates[i];
                 let old = *unwrap[i][n].get_or_insert(raw.rem_euclid(cycle));
                 let d = raw + cycle * ((old - raw) / cycle).round();
                 if d.is_finite() {
                     unwrap[i][n] = Some(d);
                 }
-                d / rate * 1000.0
+                d * 1000.0
             };
             let de = delay(0, g(&e, &format!("host{i}")), g(&e, &format!("pos{i}")));
             let dc = delay(1, g(&c, "host"), g(&c, "pos"));

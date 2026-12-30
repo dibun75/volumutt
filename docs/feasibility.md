@@ -139,5 +139,12 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
   checker listening on the speakers counted 562 clicks, which is expected when a second tone joins the one it checks; the
   engine's own check of each app counted 0. Repeated with the screen kept on: 0 clicks, 0 dropouts, 0 device changes.
   Long runs must keep the screen on.
+- **Speakers and Shokz headset have separate clocks.** Over 55 s the speakers ran at 48,000.135 Hz (+2.8 ppm against the
+  Mac's clock) and drifted slightly, while the Shokz (OpenRun Pro, 44,100 Hz, A2DP) ran at exactly 44,100.021 Hz
+  (+0.5 ppm). The gap of about 2.3 ppm adds up to roughly 67 ms over 8 hours, so an engine that ignores it would fail.
+  The pair counts for test 1. It is a small gap, so a USB device with a larger one is still worth testing before a release.
+
+- **One-minute trial, speakers and Shokz: clean.** 0 clicks, 0 dropouts and 0 skipped cycles on both, with the second app
+  crossing from the speakers' clock at 48 kHz to the headset's at 44.1 kHz.
 
 Tests 2, 4 and 6: not run yet.
