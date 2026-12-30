@@ -191,6 +191,30 @@ final class Mixer: ObservableObject {
         setVolume(app, min(max(app.volume + by, 0), app.top))
     }
 
+    /// Does what a link or a Shortcuts action asks. `false` if there is no such app or scene.
+    func follow(_ l: Link) -> Bool {
+        refresh()
+        func find(_ name: String) -> AppRow? {
+            let known = view.apps.filter { $0.ignored != true }
+            return known.first { $0.id == name || $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        }
+        switch l {
+        case .volume(let name, let to):
+            guard let app = find(name) else { return false }
+            setVolume(app, to)
+        case .mute(let name, let on):
+            guard let app = find(name) else { return false }
+            if on != app.muted { toggleMute(app) }
+        case .scene(let name):
+            guard let s = view.scenes?.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame })
+            else { return false }
+            useScene(s.name)
+        case .muteMicrophones: command("mute_mic", ["on": true])
+        case .open: MenuBarIcon.openMain()
+        }
+        return true
+    }
+
     func toggleMic() { command("mute_mic") }
 
     func useScene(_ name: String) { command("use_scene", ["name": name]) }
@@ -898,6 +922,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Shortcuts.shared.start { Self.mixer.perform($0) }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for l in urls.compactMap(Link.init) where !Self.mixer.follow(l) { NSSound.beep() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
