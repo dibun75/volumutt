@@ -14,6 +14,7 @@ use crate::apps::{self, Owner};
 use crate::engine::{self, App, Engine, Hearing, Report, RouteShared, RouteSpec};
 use crate::eq::{self, Bands, Filter};
 use crate::hal::Listener;
+use crate::tape::Recording;
 use crate::{dsp, hal};
 
 /// Keep a route this long after the user returns an app to normal, so a slider passing 100% doesn't interrupt it.
@@ -272,6 +273,14 @@ pub enum Command {
         uid: String,
         on: bool,
     },
+    /// Records an app to a new WAV file, as the app plays it: before our volume, mute and equaliser.
+    Record {
+        app: String,
+        path: PathBuf,
+    },
+    StopRecording {
+        app: String,
+    },
     SaveScene {
         name: String,
     },
@@ -524,6 +533,7 @@ struct State {
     mic_open: Vec<String>,
     /// The own volume of each output that has one, by uid.
     volumes: HashMap<String, f32>,
+    recordings: HashMap<String, Recording>,
     /// Tells us at once when a limited output changes its volume.
     limits: HashMap<String, (hal::Id, Option<Listener>)>,
 }
@@ -583,6 +593,16 @@ struct AppView<'a> {
     plays_on: &'a str,
     /// Loudest sample since the last look, after our volume.
     level: f32,
+    recording: Option<RecordingView<'a>>,
+}
+
+#[derive(Serialize)]
+struct RecordingView<'a> {
+    path: std::borrow::Cow<'a, str>,
+    seconds: f64,
+    /// Seconds of sound that the disk was too slow for.
+    lost: f64,
+    problem: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -682,6 +702,8 @@ impl Mixer {
     /// The error is a sentence for the user. Nothing has changed then.
     pub fn command(&self, c: Command) -> Result<(), String> {
         let mut s = self.inner.state.lock().unwrap();
+        // Finishing a file can take a moment. Do it after letting go of the lock.
+        let mut finished = None;
         match c {
             Command::Duck(d) => {
                 s.settings.duck = Duck {
@@ -705,7 +727,12 @@ impl Mixer {
             Command::AppEq { app, eq } => s.choice(&app).eq = eq.clamped(),
             Command::OutputEq { uid, eq } => s.device(&uid).eq = eq.clamped(),
             Command::Pin { app, on } => s.choice(&app).pinned = on,
-            Command::Ignore { app, on } => s.choice(&app).ignored = on,
+            Command::Ignore { app, on } => {
+                if on {
+                    finished = s.recordings.remove(&app);
+                }
+                s.choice(&app).ignored = on;
+            }
             Command::ResetApp { app } => {
                 let c = s.choice(&app);
                 *c = c.with_sound_of(&Choice::default());
@@ -738,6 +765,14 @@ impl Mixer {
             }
             Command::RemoveCorrection { uid } => s.device(&uid).correction = None,
             Command::HideOutput { uid, on } => s.device(&uid).hidden = on,
+            Command::Record { app, path } => {
+                if s.recordings.contains_key(&app) || s.choice(&app).ignored {
+                    return Err("This app can't be recorded now.".into());
+                }
+                let r = s.record(&app, path)?;
+                s.recordings.insert(app, r);
+            }
+            Command::StopRecording { app } => finished = s.recordings.remove(&app),
             Command::SaveScene { name } => s.settings.save_scene(&name),
             Command::UseScene { name } => s.settings.use_scene(&name),
             Command::DeleteScene { name } => s.settings.scenes.retain(|x| x.name != name),
@@ -754,6 +789,7 @@ impl Mixer {
         s.changed = Some(Instant::now());
         s.sync_all(&self.inner);
         drop(s);
+        drop(finished);
         self.wake();
         Ok(())
     }
@@ -767,6 +803,17 @@ impl Mixer {
             c.output.as_ref().is_some_and(|o| !there(o))
         };
         let plays_on = |c: &Choice| s.plays_on(c);
+        let recording = |id: &str| {
+            let r = s.recordings.get(id)?;
+            let (frames, lost, problem) = r.state();
+            let rate = f64::from(r.rate().max(1));
+            Some(RecordingView {
+                path: r.path.to_string_lossy(),
+                seconds: frames as f64 / rate,
+                lost: lost as f64 / rate,
+                problem,
+            })
+        };
         let mut apps: Vec<AppView> = s
             .rows
             .iter()
@@ -794,6 +841,7 @@ impl Mixer {
                     output_missing: missing(c),
                     also: c.also.iter().map(|o| s.show(o)).collect(),
                     plays_on: plays_on(c),
+                    recording: recording(id),
                     level: level * c.gain() * s.calls.gain(s.settings.duck, id),
                 }
             })
@@ -803,7 +851,10 @@ impl Mixer {
             s.settings
                 .apps
                 .iter()
-                .filter(|(id, c)| !c.is_untouched() && !s.rows.contains_key(*id))
+                .filter(|(id, c)| {
+                    (!c.is_untouched() || s.recordings.contains_key(*id))
+                        && !s.rows.contains_key(*id)
+                })
                 .map(|(id, c)| AppView {
                     id,
                     name: if c.name.is_empty() { id } else { &c.name },
@@ -823,6 +874,7 @@ impl Mixer {
                     also: c.also.iter().map(|o| s.show(o)).collect(),
                     plays_on: plays_on(c),
                     level: 0.0,
+                    recording: recording(id),
                 }),
         );
         apps.sort_by_key(|a| (!a.pinned, a.name.to_lowercase()));
@@ -1029,6 +1081,33 @@ impl Inner {
 }
 
 impl State {
+    fn record(&mut self, app: &str, path: PathBuf) -> Result<Recording, String> {
+        let slot = self.slot((app.to_string(), None));
+        let tape = slot.shared.tape.get_or_init(Arc::default).clone();
+        Recording::start(tape, path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                "There is already a file with that name. Volumutt never replaces one.".to_string()
+            }
+            _ => format!("The recording can't be saved there: {e}"),
+        })
+    }
+
+    /// The route of an app, made if it isn't there yet. The engine hears of it in [`apply`](Self::apply).
+    fn slot(&mut self, key: Key) -> &mut Slot {
+        let next_id = &mut self.next_id;
+        self.slots.entry(key).or_insert_with(|| {
+            *next_id += 1;
+            Slot {
+                id: *next_id,
+                shared: Arc::default(),
+                need: Need::Nothing,
+                spec: None,
+                plain_since: None,
+                filters: Vec::new(),
+            }
+        })
+    }
+
     /// The uid of the output this app uses, or would use.
     fn plays_on(&self, c: &Choice) -> &str {
         let order = self.fallback();
@@ -1139,10 +1218,11 @@ impl State {
         };
         // Listening before the permission is known would ask for it at a surprising moment.
         let meter = self.visible && playing && inner.hearing.trusted.load(Relaxed);
+        let recording = self.recordings.contains_key(id);
         let need = if choice.ignored {
             Need::Nothing
         } else {
-            need(plain, let_go, meter)
+            need(plain, let_go, meter || recording)
         };
         // Extra outputs that are not connected are left out. Their sound has a home already.
         let extra: Vec<&Output> = choice
@@ -1231,18 +1311,7 @@ impl State {
 
     /// Hands one route to the engine, or only its numbers when nothing else changed.
     fn apply(&mut self, key: Key, need: Need, shape: Shape, mut spec: RouteSpec, inner: &Inner) {
-        let next_id = &mut self.next_id;
-        let slot = self.slots.entry(key).or_insert_with(|| {
-            *next_id += 1;
-            Slot {
-                id: *next_id,
-                shared: Arc::default(),
-                need,
-                spec: None,
-                plain_since: None,
-                filters: Vec::new(),
-            }
-        });
+        let slot = self.slot(key);
         slot.need = need;
         slot.shared.set_balance(shape.balance);
         slot.shared.set_boost(shape.boost);

@@ -7,6 +7,7 @@ pub mod ffi;
 pub mod hal;
 pub mod mixer;
 pub mod rt;
+pub mod tape;
 pub mod tone;
 
 #[cfg(any(test, feature = "rt-audit"))]

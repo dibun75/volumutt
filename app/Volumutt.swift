@@ -52,6 +52,14 @@ struct AppRow: Decodable, Equatable, Identifiable {
     var also: [Output]? = []
     var playsOn: String? = nil
     let level: Float
+    var recording: RecordingRow? = nil
+}
+
+struct RecordingRow: Decodable, Equatable {
+    let path: String
+    let seconds: Double
+    let lost: Double
+    let problem: String?
 }
 
 struct Duck: Codable, Equatable {
@@ -79,9 +87,9 @@ struct MixerView: Decodable, Equatable {
 
     var ignored: [AppRow] { apps.filter { $0.ignored == true } }
     /// Apps with their own controls: the ones that are open, and pinned ones even when they are not.
-    var listed: [AppRow] { apps.filter { ($0.running || $0.pinned == true) && $0.ignored != true } }
+    var listed: [AppRow] { apps.filter { ($0.running || $0.pinned == true || $0.recording != nil) && $0.ignored != true } }
     /// Closed apps with saved settings.
-    var away: [AppRow] { apps.filter { !$0.running && $0.pinned != true && $0.ignored != true } }
+    var away: [AppRow] { apps.filter { !$0.running && $0.pinned != true && $0.recording == nil && $0.ignored != true } }
 
     /// Playing apps that come out of this output right now.
     func playing(on o: Output) -> [AppRow] {
@@ -285,6 +293,26 @@ final class Mixer: ObservableObject {
         return view
     }
 
+    /// Asks where to save, then records what the app plays from now on.
+    func record(_ app: AppRow) {
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.wav]
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        p.nameFieldStringValue = "\(app.name) \(f.string(from: Date())).wav"
+        p.message = "Records \(app.name) as it plays, before Volumutt's volume and equaliser. Pauses are left out."
+        p.directoryURL = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first
+        NSApp.activate(ignoringOtherApps: true)
+        guard p.runModal() == .OK, let url = p.url else { return }
+        command("record", ["app": app.id, "path": url.path])
+    }
+
+    func stopRecording(_ app: AppRow) {
+        guard let r = app.recording else { return }
+        command("stop_recording", ["app": app.id])
+        if r.seconds > 0 { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: r.path)]) }
+    }
+
     func toggleMic() { command("mute_mic") }
 
     func useScene(_ name: String) { command("use_scene", ["name": name]) }
@@ -400,6 +428,19 @@ struct AppRowView: View {
                         .frame(width: 36, alignment: .trailing)
                 }
                 LevelMeter(level: app.level)
+                if let r = app.recording {
+                    HStack(spacing: 6) {
+                        Image(systemName: "record.circle.fill").foregroundStyle(.red).accessibilityHidden(true)
+                        Text("Recording " + Duration.seconds(r.seconds).formatted(.time(pattern: .hourMinuteSecond)))
+                            .monospacedDigit()
+                        Spacer()
+                        Button("Stop") { mixer.stopRecording(app) }
+                    }
+                    .font(.caption).controlSize(.small)
+                    if let p = r.problem ?? (r.lost > 0 ? "The disk was too slow. \(r.lost.formatted(.number.precision(.fractionLength(1)))) s are missing." : nil) {
+                        Text(p).font(.caption).foregroundStyle(.orange)
+                    }
+                }
                 if showsEq { BandsView(bands: app.eq ?? Bands()) { mixer.setBands(app: app.id, $0) } }
                 if showsMore || (app.balance ?? 0) != 0 { BalanceSlider(app: app, mixer: mixer) }
                 if let o = app.output, app.outputMissing {
@@ -420,6 +461,7 @@ struct AppRowView: View {
             Toggle("Show equaliser", isOn: $showsEq)
             Toggle("Allow up to 200%", isOn: Binding(
                 get: { app.boost == true }, set: { mixer.command("boost", ["app": app.id, "on": $0]) }))
+            if app.recording == nil { Button("Record…") { mixer.record(app) } }
             Toggle("Pin to the top", isOn: Binding(
                 get: { app.pinned == true }, set: { mixer.command("pin", ["app": app.id, "on": $0]) }))
             Button("Ignore this app") { mixer.command("ignore", ["app": app.id, "on": true]) }
@@ -998,7 +1040,7 @@ struct SettingsPage: View {
             }
         Divider()
         Text("Volumutt \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
-        Text("Sound never leaves this Mac. Volumutt makes no network connections and records nothing.")
+        Text("Sound never leaves this Mac. Volumutt makes no network connections, and records only when you press Record.")
             .font(.caption).foregroundStyle(.secondary)
     }
 }

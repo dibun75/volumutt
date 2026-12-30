@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use objc2_core_audio::*;
@@ -12,6 +12,7 @@ use crate::dsp::{self, Chain, Sound};
 use crate::eq;
 use crate::hal::{self, Aggregate, Device, Id, IoProc, IoStats, Listener, Process, Tap};
 use crate::rt::Snapshot;
+use crate::tape::Tape;
 use crate::tone::Checker;
 
 const TICK: Duration = Duration::from_millis(250);
@@ -84,6 +85,8 @@ pub struct RouteShared {
     boost: AtomicBool,
     even: AtomicBool,
     pub eq: eq::Shared,
+    /// Made when the user first records this app. The audio thread only looks whether it is there.
+    pub tape: OnceLock<Arc<Tape>>,
     /// Loudest input sample since the last [`take_peak`](Self::take_peak).
     peak: AtomicU32,
     /// Frames of input that held any sound since the last start.
@@ -563,6 +566,9 @@ impl Route {
         let io = IoProc::new(agg.id, move |io| {
             let (total, in_time) = (io.out_channels(), io.in_time);
             let (input, ch) = io.tap_input();
+            if let Some(t) = shared.tape.get() {
+                t.put(input, ch, rate as u32);
+            }
             let peak = input.iter().fold(0f32, |m, s| m.max(s.abs()));
             if peak > 0.0 {
                 shared.heard.fetch_add((input.len() / ch) as u64, Relaxed);
