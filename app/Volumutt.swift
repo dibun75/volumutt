@@ -7,6 +7,8 @@ import SwiftUI
 struct Output: Decodable, Equatable, Identifiable {
     let uid: String
     let name: String
+    var systemName: String? = nil
+    var hidden: Bool? = false
     var id: String { uid }
 }
 
@@ -312,7 +314,7 @@ struct AppRowView: View {
         Menu {
             choice("Default output", nil)
             Divider()
-            ForEach(mixer.view.outputs) { choice($0.name, $0.uid) }
+            ForEach(mixer.view.outputs.filter { $0.hidden != true || $0.uid == app.output?.uid }) { choice($0.name, $0.uid) }
             if let o = app.output, app.outputMissing { choice("\(o.name) (not connected)", o.uid) }
         } label: {
             Text(outputLabel).font(.caption).lineLimit(1)
@@ -557,6 +559,8 @@ struct AppsPage: View {
 
 struct OutputsPage: View {
     @ObservedObject var mixer: Mixer
+    @State private var renaming: Output?
+    @State private var name = ""
 
     var body: some View {
         let view = mixer.view
@@ -571,15 +575,40 @@ struct OutputsPage: View {
                             Text("Default").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(.quaternary, in: Capsule())
                         }
+                        if o.hidden == true { Text("Hidden").font(.caption).foregroundStyle(.secondary) }
+                        Spacer()
+                        Menu {
+                            Button("Rename…") {
+                                name = o.name
+                                renaming = o
+                            }
+                            Toggle("Hide from menus", isOn: Binding(
+                                get: { o.hidden == true },
+                                set: { mixer.command("hide_output", ["uid": o.uid, "on": $0]) }))
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityLabel("More for \(o.name)")
                     }
+                    if let s = o.systemName, s != o.name { Text(s).font(.caption).foregroundStyle(.secondary) }
                     let apps = view.playing(on: o).map(\.name)
                     Text(apps.isEmpty ? "Nothing is playing here" : "Playing: " + apps.joined(separator: ", "))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
-        Text("Choose an output for each app under Apps.")
+        Text("Choose an output for each app under Apps. Names and hiding only change Volumutt, not macOS.")
             .font(.caption).foregroundStyle(.secondary)
+            .alert("Rename \(renaming?.name ?? "")", isPresented: Binding(
+                get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Name", text: $name)
+                Button("Rename") { if let o = renaming { mixer.command("rename_output", ["uid": o.uid, "name": name]) } }
+                Button("Use the name from macOS") {
+                    if let o = renaming { mixer.command("rename_output", ["uid": o.uid, "name": ""]) }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
         Divider()
         OrderSetting(mixer: mixer)
     }
@@ -591,7 +620,7 @@ struct OrderSetting: View {
 
     var body: some View {
         let order = mixer.view.order ?? []
-        let rest = mixer.view.outputs.filter { o in !order.contains { $0.uid == o.uid } }
+        let rest = mixer.view.outputs.filter { o in o.hidden != true && !order.contains { $0.uid == o.uid } }
         VStack(alignment: .leading, spacing: 6) {
             Text("When an app's output is not connected").font(.headline)
             Text(order.isEmpty

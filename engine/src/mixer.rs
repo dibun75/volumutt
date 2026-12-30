@@ -169,6 +169,15 @@ pub enum Command {
     },
     /// Every app back to normal. Pins and ignored apps stay.
     ResetSound,
+    /// An empty name brings back the one from macOS.
+    RenameOutput {
+        uid: String,
+        name: String,
+    },
+    HideOutput {
+        uid: String,
+        on: bool,
+    },
     SaveScene {
         name: String,
     },
@@ -212,6 +221,16 @@ impl Calls {
     }
 }
 
+/// What the user chose for one output.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct DeviceChoice {
+    /// The user's own name for it. Empty keeps the one from macOS.
+    name: String,
+    /// Left out of the menus. Apps already set to it keep playing there.
+    hidden: bool,
+}
+
 /// The sound of every app, saved under a name.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -228,6 +247,7 @@ struct Settings {
     duck: Duck,
     order: Vec<Output>,
     scenes: Vec<Scene>,
+    devices: BTreeMap<String, DeviceChoice>,
     apps: BTreeMap<String, Choice>,
 }
 
@@ -297,6 +317,7 @@ impl Settings {
     fn save(&self, path: &Path) -> std::io::Result<()> {
         let mut s = self.clone();
         s.apps.retain(|_, c| !c.is_untouched());
+        s.devices.retain(|_, d| *d != DeviceChoice::default());
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -368,6 +389,15 @@ pub struct Mixer {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[derive(Debug, PartialEq, Serialize)]
+struct OutputView<'a> {
+    uid: &'a str,
+    name: &'a str,
+    /// What macOS calls it.
+    system_name: &'a str,
+    hidden: bool,
+}
+
 #[derive(Serialize)]
 struct AppView<'a> {
     id: &'a str,
@@ -380,7 +410,7 @@ struct AppView<'a> {
     muted: bool,
     pinned: bool,
     ignored: bool,
-    output: Option<&'a Output>,
+    output: Option<OutputView<'a>>,
     /// The chosen output is not connected, so another is used until it returns.
     output_missing: bool,
     /// The output in use, or the one that would be.
@@ -399,12 +429,12 @@ struct SceneView<'a> {
 #[derive(Serialize)]
 struct View<'a> {
     apps: Vec<AppView<'a>>,
-    outputs: &'a [Output],
+    outputs: Vec<OutputView<'a>>,
     default_output: &'a str,
     needs_permission: bool,
     in_call: bool,
     duck: Duck,
-    order: &'a [Output],
+    order: Vec<OutputView<'a>>,
     scenes: Vec<SceneView<'a>>,
 }
 
@@ -498,6 +528,8 @@ impl Mixer {
                     *c = c.with_sound_of(&plain);
                 }
             }
+            Command::RenameOutput { uid, name } => s.device(&uid).name = name.trim().to_string(),
+            Command::HideOutput { uid, on } => s.device(&uid).hidden = on,
             Command::SaveScene { name } => s.settings.save_scene(&name),
             Command::UseScene { name } => s.settings.use_scene(&name),
             Command::DeleteScene { name } => s.settings.scenes.retain(|x| x.name != name),
@@ -546,7 +578,7 @@ impl Mixer {
                     muted: c.muted,
                     pinned: c.pinned,
                     ignored: c.ignored,
-                    output: c.output.as_ref(),
+                    output: c.output.as_ref().map(|o| s.show(o)),
                     output_missing: missing(c),
                     plays_on: plays_on(c),
                     level: level * c.gain() * s.calls.gain(s.settings.duck, id),
@@ -569,7 +601,7 @@ impl Mixer {
                     muted: c.muted,
                     pinned: c.pinned,
                     ignored: c.ignored,
-                    output: c.output.as_ref(),
+                    output: c.output.as_ref().map(|o| s.show(o)),
                     output_missing: missing(c),
                     plays_on: plays_on(c),
                     level: 0.0,
@@ -578,12 +610,12 @@ impl Mixer {
         apps.sort_by_key(|a| (!a.pinned, a.name.to_lowercase()));
         serde_json::to_string(&View {
             apps,
-            outputs: &s.outputs,
+            outputs: s.outputs.iter().map(|o| s.show(o)).collect(),
             default_output: &s.default_uid,
             needs_permission: self.inner.hearing.doubt.load(Relaxed),
             in_call: s.calls.active(),
             duck: s.settings.duck,
-            order: &s.settings.order,
+            order: s.settings.order.iter().map(|o| s.show(o)).collect(),
             scenes: s
                 .settings
                 .scenes
@@ -714,6 +746,29 @@ impl Inner {
 }
 
 impl State {
+    fn device(&mut self, uid: &str) -> &mut DeviceChoice {
+        self.settings.devices.entry(uid.to_string()).or_default()
+    }
+
+    /// An output as the interface shows it. A connected one goes by its current name, not the one saved earlier.
+    fn show<'a>(&'a self, o: &'a Output) -> OutputView<'a> {
+        let d = self.settings.devices.get(&o.uid);
+        let system = self
+            .outputs
+            .iter()
+            .find(|x| x.uid == o.uid)
+            .map_or(&*o.name, |x| &x.name);
+        OutputView {
+            uid: &o.uid,
+            name: d
+                .map(|d| &*d.name)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(system),
+            system_name: system,
+            hidden: d.is_some_and(|d| d.hidden),
+        }
+    }
+
     /// What the user chose for this app, to change it.
     fn choice(&mut self, app: &str) -> &mut Choice {
         let c = self.settings.apps.entry(app.to_string()).or_default();
@@ -944,6 +999,26 @@ mod tests {
         back.apps.get_mut("a").unwrap().volume = 0.1;
         back.use_scene("Now");
         assert!(back.apps["a"].pinned && back.apps["a"].is_plain() && back.apps["b"].ignored);
+    }
+
+    #[test]
+    fn outputs_go_by_the_users_name_even_when_away() {
+        let out = |uid: &str, name: &str| Output {
+            uid: uid.into(),
+            name: name.into(),
+        };
+        let mut s = State {
+            outputs: vec![out("a", "LG HDR 4K"), out("b", "New name")],
+            ..State::default()
+        };
+        s.device("a").name = "Desk".into();
+        s.device("gone").name = "Kitchen".into();
+        assert_eq!(s.show(&out("a", "LG HDR 4K")).name, "Desk");
+        assert_eq!(s.show(&out("a", "LG HDR 4K")).system_name, "LG HDR 4K");
+        assert_eq!(s.show(&out("b", "Old name")).name, "New name");
+        assert_eq!(s.show(&out("gone", "BT-300")).name, "Kitchen");
+        s.device("a").name.clear();
+        assert_eq!(s.show(&out("a", "x")).name, "LG HDR 4K");
     }
 
     #[test]
