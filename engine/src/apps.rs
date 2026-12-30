@@ -85,4 +85,34 @@ mod tests {
         assert_eq!(app_path(p).as_deref(), Some("/Applications/A B.app"));
         assert_eq!(app_path("/usr/sbin/coreaudiod"), None);
     }
+
+    /// People see one browser, whichever helper makes the sound.
+    #[test]
+    fn a_browser_is_one_app() {
+        let in_app =
+            |app: &str, inner: &str| app_path(&format!("/Applications/{app}/Contents/{inner}"));
+        for (app, inner) in [
+            (
+                "Google Chrome.app",
+                "Frameworks/Google Chrome Framework.framework/Versions/140.0/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper",
+            ),
+            (
+                "Firefox.app",
+                "MacOS/media-plugin-helper.app/Contents/MacOS/Firefox Media Plugin Helper",
+            ),
+            (
+                "Firefox.app",
+                "MacOS/plugin-container.app/Contents/MacOS/plugin-container",
+            ),
+            (
+                "Opera.app",
+                "Frameworks/Opera Framework.framework/Versions/A/Helpers/Opera Helper (Renderer).app/Contents/MacOS/Opera Helper (Renderer)",
+            ),
+        ] {
+            assert_eq!(in_app(app, inner), Some(format!("/Applications/{app}")));
+        }
+        // Safari's helper has no app in its path. `look_up` then asks macOS which app is responsible for it.
+        let webkit = "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU";
+        assert_eq!(app_path(webkit), None);
+    }
 }
