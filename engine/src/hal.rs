@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::*};
 
 use objc2::AnyThread;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2_core_audio::*;
 use objc2_core_audio_types::{
@@ -109,7 +109,10 @@ fn get_string(id: Id, sel: u32) -> Result<String> {
     let p: *mut NSString = get(id, sel, kAudioObjectPropertyScopeGlobal)?;
     // SAFETY: these properties return a CFString (the same type as NSString) that the caller must release.
     let s = unsafe { Retained::from_raw(p) };
-    Ok(s.map(|s| s.to_string()).unwrap_or_default())
+    // Converting makes a temporary object. Our threads have no pool of their own, so without this one it would leak.
+    Ok(autoreleasepool(|_| {
+        s.map(|s| s.to_string()).unwrap_or_default()
+    }))
 }
 
 fn set_u32(id: Id, sel: u32, value: u32) -> Result<()> {
@@ -668,5 +671,37 @@ impl Drop for IoProc {
             AudioDeviceDestroyIOProcID(self.dev, self.proc_id);
             (self.free)(self.ctx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn footprint() -> u64 {
+        // SAFETY: fills a plain struct of the size it expects.
+        unsafe {
+            let mut m: libc::rusage_info_v4 = std::mem::zeroed();
+            libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut m).cast());
+            m.ri_phys_footprint
+        }
+    }
+
+    /// The supervisor asks these questions four times a second for as long as the app runs.
+    #[test]
+    fn polling_core_audio_does_not_leak() {
+        let poll = |n: usize| {
+            for _ in 0..n {
+                processes();
+                output_devices();
+                let _ = default_output();
+            }
+        };
+        poll(200);
+        let before = footprint();
+        poll(800);
+        let grew = footprint().saturating_sub(before);
+        println!("grew by {grew} bytes");
+        assert!(grew < 40_000, "grew by {grew} bytes");
     }
 }

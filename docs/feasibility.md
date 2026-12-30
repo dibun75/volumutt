@@ -146,5 +146,10 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
 
 - **One-minute trial, speakers and Shokz: clean.** 0 clicks, 0 dropouts and 0 skipped cycles on both, with the second app
   crossing from the speakers' clock at 48 kHz to the headset's at 44.1 kHz.
+- **15-minute rehearsal, speakers and Shokz: sound clean, memory not.** Both outputs: 0 clicks, 0 dropouts, 0 skipped
+  cycles, 0 overloads. Delay moved by 0.001 ms on the speakers and 0.011 ms on the Shokz. CPU 3%.
+  Memory grew steadily, from 5,809 to 6,081 KB in 13 minutes. Over 7 hours that is about 9 MB, which would fail the
+  1 MB limit. Cause: a small temporary object leaked each time the engine asked macOS for a name, four times a second.
+  Fixed, with a test (`cargo test polling`): the old code grew by 164 KB in 2,000 rounds, the new one by 0.
 
 Tests 2, 4 and 6: not run yet.
