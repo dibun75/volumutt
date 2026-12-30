@@ -134,5 +134,10 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
 - **Found in that run:** while the Mac fell asleep, the engine rebuilt its audio about once a second. No harm seen, but
   wasteful. Restarts now slow down from 0.5 s to 8 s, and start afresh on wake. The run above used the old version, so a
   short repeat has to confirm the new one.
+- **The monitor's output came and went twice in a one-minute check of the new version,** the second time at the moment the
+  log says the screen turned on (12:01:18). The engine moved that app to the speakers and back by itself each time. The
+  checker listening on the speakers counted 562 clicks, which is expected when a second tone joins the one it checks; the
+  engine's own check of each app counted 0. Repeated with the screen kept on: 0 clicks, 0 dropouts, 0 device changes.
+  Long runs must keep the screen on.
 
 Tests 2, 4 and 6: not run yet.
