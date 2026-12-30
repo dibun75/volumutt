@@ -3,7 +3,7 @@
 Question: can a Rust engine built on Core Audio process taps change one app's volume, or move it to another output, reliably
 enough to build a product on? This file holds the plan, written before the code, and then every result, good or bad.
 
-**Status: engine built, short trials clean. No go or stop yet: tests 2 and 5 passed, tests 3 and 4 passed on the Mac mini and still have to be run on the MacBook Pro, test 1 still has to be run.**
+**Status: engine built, short trials clean. No go or stop yet: tests 2 and 5 passed, test 3 passed on the Mac mini, test 4 is clean there except for one open comparison, both still have to be run on the MacBook Pro, test 1 still has to be run.**
 
 ## Rival check
 
@@ -171,12 +171,12 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
 - **Test 3 on the Mac mini: passed.** In all, 23 wake-ups and no failure: sound returned by itself every time, within 1.4 s
   on the speakers and 2.8 s on the monitor. 21 of them followed a real sleep and count (19 on the first version, 2 on the
   improved one). The other 2 slept under 5 s. The MacBook Pro, with the lid closed, is still to do.
-- **Test 4, Google Meet in Chrome, AirPods as microphone and output, 30 minutes: passed.**
+- **Test 4, Google Meet in Chrome, AirPods as microphone and output, 30 minutes: clean, one comparison open.**
   0 skipped cycles, 0 overloads, no rebuild, and no silent second after the first minute. The engine's delay stayed at
   40.00 ms by Core Audio's own timestamps. The AirPods ran in call mode (24 kHz, mono). Volume changed between 100% and 50%
-  every minute. Arunav heard gaps in music picked up by the phone, but not in speech. Asked to
-  compare with the engine stopped, Arunav reported that songs still have gaps, so the engine is not the cause; Meet's noise
-  suppression probably is. Speech was still clear at the end.
+  every minute. Arunav heard gaps in music picked up by the phone, but not in speech. Meet's noise suppression is the
+  likely cause, but the songs have only been heard with the engine running, so a comparison without it is still needed.
+  Speech was still clear at the end.
 - **Test 4, echo check: no echo.** A separate short Meet call, both sides unmuted, AirPods on the desk by the Mac as its
   microphone and output. Arunav spoke into the phone from another room and did not hear their own voice come back.
 
