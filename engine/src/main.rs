@@ -287,6 +287,7 @@ fn parse_route(s: &str) -> Res<RouteSpec> {
         app,
         output: out,
         fallback: Vec::new(),
+        beside: None,
         hush: Vec::new(),
         volume: vol / 100.0,
         control: true,

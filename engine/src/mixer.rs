@@ -69,6 +69,8 @@ pub struct Choice {
     pub eq: Bands,
     /// `None` follows the Mac's default output.
     pub output: Option<Output>,
+    /// Plays here as well, at the same volume.
+    pub also: Vec<Output>,
     /// Bundle ids this app was seen playing from.
     pub bundles: BTreeSet<String>,
     /// Always listed, before the others.
@@ -87,6 +89,7 @@ impl Default for Choice {
             balance: 0.0,
             eq: Bands::default(),
             output: None,
+            also: Vec::new(),
             bundles: BTreeSet::new(),
             pinned: false,
             ignored: false,
@@ -134,6 +137,7 @@ impl Choice {
             && self.balance == 0.0
             && !self.eq.is_active()
             && self.output.is_none()
+            && self.also.is_empty()
     }
 
     /// Nothing worth saving.
@@ -192,6 +196,12 @@ pub enum Command {
     /// Lets an app go above 100%, or not.
     Boost {
         app: String,
+        on: bool,
+    },
+    /// Plays an app on one more output, or no longer.
+    Also {
+        app: String,
+        uid: String,
         on: bool,
     },
     AppEq {
@@ -436,15 +446,25 @@ struct Row {
     bundles: BTreeSet<String>,
 }
 
+/// An app, and for a second route the extra output it goes to.
+type Key = (String, Option<String>);
+
 struct Slot {
     id: usize,
     shared: Arc<RouteShared>,
     need: Need,
-    output: Option<String>,
-    fallback: Vec<String>,
-    hush: Vec<String>,
+    /// What the engine was told last, with a volume of 0. The real one goes through `shared`.
+    spec: Option<RouteSpec>,
     plain_since: Option<Instant>,
     /// The filters last handed over.
+    filters: Vec<Filter>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Shape {
+    gain: f32,
+    balance: f32,
+    boost: bool,
     filters: Vec<Filter>,
 }
 
@@ -453,7 +473,7 @@ struct State {
     settings: Settings,
     changed: Option<Instant>,
     rows: BTreeMap<String, Row>,
-    slots: HashMap<String, Slot>,
+    slots: HashMap<Key, Slot>,
     next_id: usize,
     outputs: Vec<Output>,
     default_uid: String,
@@ -511,6 +531,8 @@ struct AppView<'a> {
     output: Option<OutputView<'a>>,
     /// The chosen output is not connected, so another is used until it returns.
     output_missing: bool,
+    /// Extra outputs, connected or not.
+    also: Vec<OutputView<'a>>,
     /// The output in use, or the one that would be.
     plays_on: &'a str,
     /// Loudest sample since the last look, after our volume.
@@ -623,6 +645,12 @@ impl Mixer {
                 c.boost = on;
                 c.set_volume(c.volume);
             }
+            Command::Also { app, uid, on } => {
+                let o = s.outputs.iter().find(|o| o.uid == uid).cloned();
+                let c = s.choice(&app);
+                c.also.retain(|x| x.uid != uid);
+                c.also.extend(o.filter(|_| on));
+            }
             Command::AppEq { app, eq } => s.choice(&app).eq = eq.clamped(),
             Command::OutputEq { uid, eq } => s.device(&uid).eq = eq.clamped(),
             Command::Pin { app, on } => s.choice(&app).pinned = on,
@@ -677,7 +705,10 @@ impl Mixer {
             .iter()
             .map(|(id, r)| {
                 let c = s.settings.apps.get(id).unwrap_or(&plain);
-                let level = s.slots.get(id).map_or(0.0, |x| x.shared.take_peak());
+                let level = s
+                    .slots
+                    .get(&(id.clone(), None))
+                    .map_or(0.0, |x| x.shared.take_peak());
                 AppView {
                     id,
                     name: &r.owner.name,
@@ -693,6 +724,7 @@ impl Mixer {
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
                     output_missing: missing(c),
+                    also: c.also.iter().map(|o| s.show(o)).collect(),
                     plays_on: plays_on(c),
                     level: level * c.gain() * s.calls.gain(s.settings.duck, id),
                 }
@@ -719,6 +751,7 @@ impl Mixer {
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
                     output_missing: missing(c),
+                    also: c.also.iter().map(|o| s.show(o)).collect(),
                     plays_on: plays_on(c),
                     level: 0.0,
                 }),
@@ -927,16 +960,6 @@ impl Inner {
 }
 
 impl State {
-    /// All filters between this app and its output, or none when nothing would change.
-    fn filters(&self, c: &Choice) -> Vec<Filter> {
-        let d = self.settings.devices.get(self.plays_on(c));
-        let app = Some(&c.eq).into_iter();
-        app.chain(d.map(|d| &d.eq))
-            .filter(|b| b.is_active())
-            .flat_map(Bands::filters)
-            .collect()
-    }
-
     /// The uid of the output this app uses, or would use.
     fn plays_on(&self, c: &Choice) -> &str {
         let order = self.fallback();
@@ -944,12 +967,6 @@ impl State {
         let uid = engine::choose(c.output.as_ref().map(|o| o.uid.as_str()), &order, there);
         uid.and_then(|u| self.outputs.iter().find(|x| x.uid == u))
             .map_or(self.default_uid.as_str(), |x| &x.uid)
-    }
-
-    /// An output with a volume limit doesn't get boosted sound: that would go around the limit.
-    fn may_boost(&self, c: &Choice) -> bool {
-        let d = self.settings.devices.get(self.plays_on(c));
-        c.boost && d.is_none_or(|d| d.max.is_none())
     }
 
     /// Silences all microphones or puts them back, including ones that were plugged in since.
@@ -1021,7 +1038,7 @@ impl State {
     }
 
     fn sync_all(&mut self, inner: &Inner) {
-        let ids = self.rows.keys().chain(self.slots.keys());
+        let ids = self.rows.keys().chain(self.slots.keys().map(|k| &k.0));
         let mut ids: Vec<String> = ids.chain(self.settings.apps.keys()).cloned().collect();
         ids.sort();
         ids.dedup();
@@ -1032,13 +1049,12 @@ impl State {
     fn sync(&mut self, id: &str, inner: &Inner) {
         let choice = self.settings.apps.get(id).cloned().unwrap_or_default();
         let duck = self.calls.gain(self.settings.duck, id);
-        let boost = self.may_boost(&choice);
-        let gain = choice.gain().min(if boost { dsp::MAX_BOOST } else { 1.0 }) * duck;
-        let filters = self.filters(&choice);
-        let plain = choice.is_plain() && duck >= 1.0 && filters.is_empty();
+        let main = (id.to_string(), None);
+        let main_uid = self.plays_on(&choice).to_string();
+        let shape = self.shape(&choice, &main_uid, duck);
+        let plain = choice.is_plain() && shape.gain == 1.0 && shape.filters.is_empty();
         let playing = self.rows.get(id).is_some_and(|r| r.playing);
-        let slot = self.slots.get_mut(id);
-        let let_go = match slot {
+        let let_go = match self.slots.get_mut(&main) {
             Some(s) if plain && s.need == Need::Control => {
                 s.plain_since.get_or_insert_with(Instant::now).elapsed() > LET_GO
             }
@@ -1055,61 +1071,107 @@ impl State {
         } else {
             need(plain, let_go, meter)
         };
-        if need == Need::Nothing {
-            if let Some(s) = self.slots.remove(id) {
+        // Extra outputs that are not connected are left out. Their sound has a home already.
+        let extra: Vec<&Output> = choice
+            .also
+            .iter()
+            .filter(|o| need == Need::Control && self.outputs.iter().any(|x| x.uid == o.uid))
+            .collect();
+        let gone: Vec<Key> = self
+            .slots
+            .keys()
+            .filter(|(app, out)| match out {
+                _ if app != id => false,
+                None => need == Need::Nothing,
+                Some(uid) => !extra.iter().any(|o| o.uid == *uid),
+            })
+            .cloned()
+            .collect();
+        for k in gone {
+            if let Some(s) = self.slots.remove(&k) {
                 inner.engine.remove(s.id);
             }
+        }
+        if need == Need::Nothing {
             return;
         }
         let output = choice.output.as_ref().map(|o| o.uid.clone());
         let fallback = self.fallback();
-        let hush: Vec<String> = choice.bundles.iter().cloned().collect();
-        let new_id = self.next_id;
-        let mut fresh = false;
-        let slot = self.slots.entry(id.to_string()).or_insert_with(|| {
-            fresh = true;
-            Slot {
-                id: new_id,
-                shared: Arc::default(),
-                need,
+        let mut routes = vec![(
+            main,
+            shape,
+            RouteSpec {
+                app: App::Owner(id.to_string()),
                 output: output.clone(),
                 fallback: fallback.clone(),
-                hush: hush.clone(),
+                beside: None,
+                hush: choice.bundles.iter().cloned().collect(),
+                volume: 0.0,
+                control: need == Need::Control,
+                check: None,
+            },
+        )];
+        for o in extra {
+            let shape = self.shape(&choice, &o.uid, duck);
+            let mut spec = routes[0].2.clone();
+            spec.output = Some(o.uid.clone());
+            spec.fallback.clear();
+            spec.beside = Some((output.clone(), fallback.clone()));
+            spec.hush.clear();
+            routes.push(((id.to_string(), Some(o.uid.clone())), shape, spec));
+        }
+        for (key, shape, spec) in routes {
+            self.apply(key, need, shape, spec, inner);
+        }
+    }
+
+    /// Everything that happens to an app's sound on its way to this output.
+    fn shape(&self, c: &Choice, uid: &str, duck: f32) -> Shape {
+        let d = self.settings.devices.get(uid);
+        // An output with a volume limit doesn't get boosted sound: that would go around the limit.
+        let boost = c.boost && d.is_none_or(|d| d.max.is_none());
+        let most = if boost { dsp::MAX_BOOST } else { 1.0 };
+        let bands = [Some(&c.eq), d.map(|d| &d.eq)];
+        Shape {
+            gain: c.gain().min(most) * duck,
+            balance: c.balance,
+            boost,
+            filters: bands
+                .into_iter()
+                .flatten()
+                .filter(|b| b.is_active())
+                .flat_map(Bands::filters)
+                .collect(),
+        }
+    }
+
+    /// Hands one route to the engine, or only its numbers when nothing else changed.
+    fn apply(&mut self, key: Key, need: Need, shape: Shape, mut spec: RouteSpec, inner: &Inner) {
+        let next_id = &mut self.next_id;
+        let slot = self.slots.entry(key).or_insert_with(|| {
+            *next_id += 1;
+            Slot {
+                id: *next_id,
+                shared: Arc::default(),
+                need,
+                spec: None,
                 plain_since: None,
                 filters: Vec::new(),
             }
         });
-        if fresh {
-            self.next_id += 1;
+        slot.need = need;
+        slot.shared.set_balance(shape.balance);
+        slot.shared.set_boost(shape.boost);
+        if slot.filters != shape.filters {
+            slot.shared.eq.set(&shape.filters);
+            slot.filters = shape.filters;
         }
-        slot.shared.set_balance(choice.balance);
-        if slot.filters != filters {
-            slot.shared.eq.set(&filters);
-            slot.filters = filters;
-        }
-        slot.shared.set_boost(boost);
-        if fresh
-            || slot.need != need
-            || slot.output != output
-            || slot.fallback != fallback
-            || slot.hush != hush
-        {
-            slot.need = need;
-            slot.hush = hush.clone();
-            slot.fallback = fallback.clone();
-            slot.output = output.clone();
-            let spec = RouteSpec {
-                app: App::Owner(id.to_string()),
-                output,
-                fallback,
-                hush,
-                volume: gain,
-                control: need == Need::Control,
-                check: None,
-            };
-            inner.engine.set(slot.id, spec, &slot.shared);
+        if slot.spec.as_ref() == Some(&spec) {
+            slot.shared.set_volume(shape.gain);
         } else {
-            slot.shared.set_volume(gain);
+            slot.spec = Some(spec.clone());
+            spec.volume = shape.gain;
+            inner.engine.set(slot.id, spec, &slot.shared);
         }
     }
 }
@@ -1289,13 +1351,11 @@ mod tests {
         assert_eq!((c.volume, c.gain()), (1.5, 1.5));
         c.set_volume(7.0);
         assert_eq!(c.gain(), dsp::MAX_BOOST);
-        let mut s = State {
-            default_uid: "a".into(),
-            ..State::default()
-        };
-        assert!(s.may_boost(&c));
+        let mut s = State::default();
+        assert!(s.shape(&c, "a", 1.0).boost);
         s.device("a").max = Some(0.5);
-        assert!(!s.may_boost(&c));
+        let limited = s.shape(&c, "a", 1.0);
+        assert!(!limited.boost && limited.gain == 1.0);
         // An app that may be boosted but isn't needs no route, and the permission is still saved.
         let ready = Choice {
             boost: true,
@@ -1313,27 +1373,20 @@ mod tests {
         bands.db[0] = 90.0;
         let bands = bands.clamped();
         assert_eq!(bands.db[0], 12.0);
-        let mut s = State {
-            default_uid: "a".into(),
-            outputs: vec![Output {
-                uid: "b".into(),
-                name: String::new(),
-            }],
-            ..State::default()
-        };
+        let mut s = State::default();
         s.device("a").eq = bands;
-        let here = Choice::default();
-        let there = Choice {
-            output: Some(s.outputs[0].clone()),
+        let plain = Choice::default();
+        let count = |s: &State, c: &Choice, uid| s.shape(c, uid, 1.0).filters.len();
+        assert_eq!((count(&s, &plain, "a"), count(&s, &plain, "b")), (10, 0));
+        // An app's own bands come on top, and flat ones count as nothing.
+        let both = Choice {
+            eq: bands,
             ..Choice::default()
         };
-        assert_eq!((s.filters(&here).len(), s.filters(&there).len()), (10, 0));
-        // An app's own bands come on top, and flat ones count as nothing.
-        let both = Choice { eq: bands, ..here };
-        assert_eq!(s.filters(&both).len(), 20);
+        assert_eq!(count(&s, &both, "a"), 20);
         assert!(!both.is_plain());
         s.device("a").eq.on = false;
-        assert!(s.filters(&Choice::default()).is_empty());
+        assert_eq!(count(&s, &plain, "a"), 0);
     }
 
     #[test]

@@ -32,6 +32,7 @@ struct AppRow: Decodable, Equatable, Identifiable {
     var ignored: Bool? = false
     let output: Output?
     let outputMissing: Bool
+    var also: [Output]? = []
     var playsOn: String? = nil
     let level: Float
 }
@@ -68,7 +69,7 @@ struct MixerView: Decodable, Equatable {
     /// Playing apps that come out of this output right now.
     func playing(on o: Output) -> [AppRow] {
         apps.filter { a in
-            a.playing && (a.playsOn ?? defaultOutput) == o.uid
+            a.playing && ((a.playsOn ?? defaultOutput) == o.uid || a.also?.contains { $0.uid == o.uid } == true)
         }
     }
 }
@@ -370,8 +371,20 @@ struct AppRowView: View {
             Divider()
             ForEach(mixer.view.outputs.filter { $0.hidden != true || $0.uid == app.output?.uid }) { choice($0.name, $0.uid) }
             if let o = app.output, app.outputMissing { choice("\(o.name) (not connected)", o.uid) }
+            let also = app.also ?? []
+            let more = mixer.view.outputs.filter { $0.uid != app.playsOn && ($0.hidden != true || also.contains($0)) }
+                + also.filter { a in !mixer.view.outputs.contains { $0.uid == a.uid } }
+            if !more.isEmpty {
+                Menu("Play here as well") {
+                    ForEach(more) { o in
+                        Toggle(o.name, isOn: Binding(
+                            get: { also.contains { $0.uid == o.uid } },
+                            set: { mixer.command("also", ["app": app.id, "uid": o.uid, "on": $0]) }))
+                    }
+                }
+            }
         } label: {
-            Text(outputLabel).font(.caption).lineLimit(1)
+            Text(outputLabel + (app.also?.isEmpty == false ? " + \(app.also!.count)" : "")).font(.caption).lineLimit(1)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()

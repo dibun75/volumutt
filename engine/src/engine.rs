@@ -57,13 +57,16 @@ impl App {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RouteSpec {
     pub app: App,
     /// Output device UID. `None` follows the Mac's default. A missing device also falls back to the default.
     pub output: Option<String>,
     /// Where to go while `output` is missing, best first. The default comes last.
     pub fallback: Vec<String>,
+    /// Set for an extra route: the output and fallback of the app's main route. An extra route never moves to another
+    /// output, and rests while the main one plays on its output. Otherwise the app would play there twice, and louder.
+    pub beside: Option<(Option<String>, Vec<String>)>,
     pub volume: f32,
     /// Bundle ids to keep silent until this route plays them, so a newly opened app can't start at full volume.
     pub hush: Vec<String>,
@@ -357,6 +360,18 @@ fn pick_output<'a>(
         .or(default)
 }
 
+impl RouteSpec {
+    fn pick<'a>(&self, all: &'a [Device], default: Option<&'a Device>) -> Option<&'a Device> {
+        let own = self.output.as_deref();
+        let Some((main, fallback)) = &self.beside else {
+            return pick_output(own, &self.fallback, all, default);
+        };
+        let taken = pick_output(main.as_deref(), fallback, all, default)?;
+        all.iter()
+            .find(|d| Some(d.uid.as_str()) == own && d.uid != taken.uid)
+    }
+}
+
 /// After this many failures in a row, let the app play by itself again. Too loud is better than silent for good.
 const GIVE_UP_HUSH: u32 = 3;
 
@@ -405,12 +420,7 @@ impl Route {
             .filter(|p| self.spec.app.matches(p))
             .collect();
         mine.sort_by_key(|p| p.id);
-        let output = pick_output(
-            self.spec.output.as_deref(),
-            &self.spec.fallback,
-            devices,
-            default,
-        );
+        let output = self.spec.pick(devices, default);
         let wanted = match output {
             Some(d) if !mine.is_empty() => Wanted {
                 processes: mine.iter().map(|p| p.id).collect(),
@@ -647,6 +657,32 @@ mod tests {
         assert_eq!(pick(Some("headset"), &all[..2]), Some(&b));
         assert_eq!(pick(Some("headset"), &all[..1]), Some(&a));
         assert_eq!(pick(None, &all), Some(&a));
+    }
+
+    #[test]
+    fn an_extra_output_never_doubles_the_main_one() {
+        let (a, b) = (dev("speakers"), dev("monitor"));
+        let all = [a.clone(), b.clone()];
+        let extra = |main: Option<&str>, order: &[&str]| RouteSpec {
+            app: App::Pid(1),
+            output: Some("monitor".into()),
+            fallback: Vec::new(),
+            beside: Some((
+                main.map(String::from),
+                order.iter().map(|s| s.to_string()).collect(),
+            )),
+            hush: Vec::new(),
+            volume: 1.0,
+            control: true,
+            check: None,
+        };
+        assert_eq!(extra(None, &[]).pick(&all, Some(&a)), Some(&b));
+        // The extra one is unplugged: no move to the default.
+        assert_eq!(extra(None, &[]).pick(&all[..1], Some(&a)), None);
+        // The main route has moved here, as the new default or because its own output went away.
+        assert_eq!(extra(None, &[]).pick(&all, Some(&b)), None);
+        assert_eq!(extra(Some("gone"), &["monitor"]).pick(&all, Some(&a)), None);
+        assert_eq!(extra(Some("gone"), &[]).pick(&all, Some(&a)), Some(&b));
     }
 
     #[test]
