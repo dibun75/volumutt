@@ -10,7 +10,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp app/Volumutt.icns app/menubar.svg "$app/Contents/Resources/"
 bin="$app/Contents/MacOS/Volumutt"
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.2 \
-  -import-objc-header engine/include/volumutt.h app/Volumutt.swift \
+  -import-objc-header engine/include/volumutt.h app/*.swift \
   target/release/libvolumutt_engine.a -framework CoreAudio -o "$bin.new"
 mv -f "$bin.new" "$bin" # a new file, so a copy that is still running is not disturbed
 cat > "$app/Contents/Info.plist" <<'P'

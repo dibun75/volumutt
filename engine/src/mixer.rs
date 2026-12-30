@@ -2,7 +2,7 @@
 //!
 //! An app the user has not changed gets no route, so its sound never passes through us.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,10 @@ use crate::hal;
 
 /// Keep a route this long after the user returns an app to normal, so a slider passing 100% doesn't interrupt it.
 const LET_GO: Duration = Duration::from_secs(5);
+/// A call counts as over after this long without the microphone, so a short drop doesn't bring the music back up.
+const CALL_OVER: Duration = Duration::from_secs(3);
+/// FaceTime and iPhone calls run in this system service, which belongs to no app.
+const FACETIME: &str = "com.apple.avconferenced";
 const SAVE_AFTER: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,11 +91,69 @@ impl Choice {
     }
 }
 
+/// Lower the other apps during a call.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Duck {
+    pub on: bool,
+    /// How far down, as a slider position from 0 to 1. Multiplies each app's own volume.
+    pub level: f32,
+}
+
+impl Default for Duck {
+    fn default() -> Self {
+        Self {
+            on: false,
+            level: 0.3,
+        }
+    }
+}
+
+/// Changes that are not about one app's volume, mute or output. The interface sends them as JSON.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Command {
+    Duck(Duck),
+}
+
+/// Notices calls: an app that records and plays at the same time.
+#[derive(Default)]
+struct Calls {
+    apps: BTreeSet<String>,
+    last: Option<Instant>,
+}
+
+impl Calls {
+    /// `None` stands for a call without an app, such as FaceTime.
+    fn update(&mut self, talking: &[Option<String>], now: Instant) {
+        if !talking.is_empty() {
+            self.apps = talking.iter().flatten().cloned().collect();
+            self.last = Some(now);
+        } else if self.last.is_some_and(|t| now - t >= CALL_OVER) {
+            *self = Self::default();
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// What to multiply this app's volume by.
+    fn gain(&self, duck: Duck, app: &str) -> f32 {
+        if duck.on && self.active() && !self.apps.contains(app) {
+            duck.level * duck.level
+        } else {
+            1.0
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
     /// Sound from another app reached us before, so macOS has given permission.
     heard: bool,
+    duck: Duck,
     apps: BTreeMap<String, Choice>,
 }
 
@@ -109,6 +171,7 @@ impl Settings {
         for c in s.apps.values_mut() {
             c.volume = crate::dsp::Gain::clamp(c.volume);
         }
+        s.duck.level = crate::dsp::Gain::clamp(s.duck.level);
         s
     }
 
@@ -146,6 +209,7 @@ fn need(plain: bool, let_go: bool, meter: bool) -> Need {
 struct Row {
     owner: Arc<Owner>,
     playing: bool,
+    recording: bool,
 }
 
 struct Slot {
@@ -166,6 +230,7 @@ struct State {
     outputs: Vec<Output>,
     default_uid: String,
     visible: bool,
+    calls: Calls,
 }
 
 struct Inner {
@@ -205,6 +270,8 @@ struct View<'a> {
     outputs: &'a [Output],
     default_output: &'a str,
     needs_permission: bool,
+    in_call: bool,
+    duck: Duck,
 }
 
 impl Mixer {
@@ -276,6 +343,20 @@ impl Mixer {
         s.sync(app, &self.inner);
     }
 
+    pub fn command(&self, c: Command) {
+        let mut s = self.inner.state.lock().unwrap();
+        match c {
+            Command::Duck(d) => {
+                s.settings.duck = Duck {
+                    level: crate::dsp::Gain::clamp(d.level),
+                    ..d
+                }
+            }
+        }
+        s.changed = Some(Instant::now());
+        s.sync_all(&self.inner);
+    }
+
     /// The whole interface as JSON.
     pub fn view(&self) -> String {
         let s = self.inner.state.lock().unwrap();
@@ -300,7 +381,7 @@ impl Mixer {
                     muted: c.muted,
                     output: c.output.as_ref(),
                     output_missing: missing(c),
-                    level: level * c.gain(),
+                    level: level * c.gain() * s.calls.gain(s.settings.duck, id),
                 }
             })
             .collect();
@@ -329,6 +410,8 @@ impl Mixer {
             outputs: &s.outputs,
             default_output: &s.default_uid,
             needs_permission: self.inner.hearing.doubt.load(Relaxed),
+            in_call: s.calls.active(),
+            duck: s.settings.duck,
         })
         .unwrap_or_default()
     }
@@ -382,16 +465,28 @@ impl Inner {
         let mut now: BTreeMap<String, Row> = BTreeMap::new();
         for p in processes.iter().filter(|p| p.pid != me) {
             if let Some(owner) = apps::owner(p.pid) {
-                now.entry(owner.id.clone())
-                    .or_insert(Row {
-                        owner,
-                        playing: false,
-                    })
-                    .playing |= p.playing;
+                let row = now.entry(owner.id.clone()).or_insert(Row {
+                    owner,
+                    playing: false,
+                    recording: false,
+                });
+                row.playing |= p.playing;
+                row.recording |= p.recording;
             }
         }
 
+        let facetime = processes
+            .iter()
+            .any(|p| p.bundle == FACETIME && p.recording && p.playing);
+        let talking: Vec<Option<String>> = now
+            .iter()
+            .filter(|(_, r)| r.recording && r.playing)
+            .map(|(id, _)| Some(id.clone()))
+            .chain(facetime.then_some(None))
+            .collect();
+
         let mut s = self.state.lock().unwrap();
+        s.calls.update(&talking, Instant::now());
         // Many apps open an audio connection and never play. Show an app once it has played or been changed.
         now.retain(|id, r| {
             r.playing || s.rows.contains_key(id) || s.settings.apps.contains_key(id)
@@ -399,10 +494,7 @@ impl Inner {
         s.rows = now;
         s.outputs = outputs;
         s.default_uid = default;
-        let mut ids: Vec<String> = s.rows.keys().chain(s.slots.keys()).cloned().collect();
-        ids.sort();
-        ids.dedup();
-        ids.iter().for_each(|id| s.sync(id, self));
+        s.sync_all(self);
         let trusted = self.hearing.trusted.load(Relaxed);
         if s.settings.heard != trusted {
             s.settings.heard = trusted;
@@ -431,10 +523,19 @@ impl Inner {
 }
 
 impl State {
+    fn sync_all(&mut self, inner: &Inner) {
+        let mut ids: Vec<String> = self.rows.keys().chain(self.slots.keys()).cloned().collect();
+        ids.sort();
+        ids.dedup();
+        ids.iter().for_each(|id| self.sync(id, inner));
+    }
+
     /// Gives one app the route it needs now, or takes it away.
     fn sync(&mut self, id: &str, inner: &Inner) {
         let choice = self.settings.apps.get(id).cloned().unwrap_or_default();
-        let plain = choice.is_plain();
+        let duck = self.calls.gain(self.settings.duck, id);
+        let gain = choice.gain() * duck;
+        let plain = choice.is_plain() && duck >= 1.0;
         let playing = self.rows.get(id).is_some_and(|r| r.playing);
         let slot = self.slots.get_mut(id);
         let let_go = match slot {
@@ -478,13 +579,13 @@ impl State {
             let spec = RouteSpec {
                 app: App::Owner(id.to_string()),
                 output,
-                volume: choice.gain(),
+                volume: gain,
                 control: need == Need::Control,
                 check: None,
             };
             inner.engine.set(slot.id, spec, &slot.shared);
         } else {
-            slot.shared.set_volume(choice.gain());
+            slot.shared.set_volume(gain);
         }
     }
 }
@@ -532,6 +633,35 @@ mod tests {
         assert_eq!(Settings::load(&p).apps["a"].volume, 1.0);
         std::fs::remove_file(p).unwrap();
         std::fs::remove_file(aside).unwrap();
+    }
+
+    #[test]
+    fn a_call_lowers_the_others_and_then_lets_go() {
+        let on = Duck {
+            on: true,
+            level: 0.5,
+        };
+        let (mut c, t) = (Calls::default(), Instant::now());
+        assert_eq!(c.gain(on, "music"), 1.0);
+        c.update(&[Some("zoom".into())], t);
+        assert_eq!((c.gain(on, "music"), c.gain(on, "zoom")), (0.25, 1.0));
+        assert_eq!(c.gain(Duck::default(), "music"), 1.0);
+        // A short drop of the microphone keeps the call.
+        c.update(&[], t + CALL_OVER / 2);
+        assert_eq!(c.gain(on, "music"), 0.25);
+        c.update(&[], t + CALL_OVER);
+        assert_eq!(c.gain(on, "music"), 1.0);
+        // FaceTime has no app to leave alone.
+        c.update(&[None], t);
+        assert_eq!(c.gain(on, "music"), 0.25);
+    }
+
+    #[test]
+    fn commands_are_read_and_older_settings_still_load() {
+        let c: Command = serde_json::from_str(r#"{"do":"duck","on":true,"level":0.4}"#).unwrap();
+        assert!(matches!(c, Command::Duck(d) if d.on && d.level == 0.4));
+        let s: Settings = serde_json::from_str(r#"{"heard":true,"apps":{}}"#).unwrap();
+        assert!(s.heard && s.duck == Duck::default());
     }
 
     #[test]

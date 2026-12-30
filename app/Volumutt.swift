@@ -23,11 +23,18 @@ struct AppRow: Decodable, Equatable, Identifiable {
     let level: Float
 }
 
+struct Duck: Codable, Equatable {
+    var on = false
+    var level: Float = 0.3
+}
+
 struct MixerView: Decodable, Equatable {
     var apps: [AppRow] = []
     var outputs: [Output] = []
     var defaultOutput = ""
     var needsPermission = false
+    var inCall: Bool? = false
+    var duck: Duck? = Duck()
 
     var running: [AppRow] { apps.filter(\.running) }
 
@@ -121,6 +128,17 @@ final class Mixer: ObservableObject {
         guard let e = engine else { return }
         vm_reset(e, app.id)
         refresh()
+    }
+
+    /// Sends a change to the engine as JSON. `name` is one of the engine's commands.
+    @discardableResult
+    func command(_ name: String, _ fields: [String: Any] = [:]) -> Bool {
+        var all = fields
+        all["do"] = name
+        guard let e = engine, let d = try? JSONSerialization.data(withJSONObject: all),
+              let json = String(data: d, encoding: .utf8) else { return false }
+        defer { refresh() }
+        return vm_command(e, json)
     }
 
     static func examine() -> [Finding] { take(vm_doctor(settings)) ?? [] }
@@ -472,12 +490,41 @@ struct CheckupPage: View {
     }
 }
 
+struct DuckSetting: View {
+    @ObservedObject var mixer: Mixer
+
+    var body: some View {
+        let duck = mixer.view.duck ?? Duck()
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Lower other apps during calls", isOn: Binding(
+                get: { duck.on }, set: { send(Duck(on: $0, level: duck.level)) }))
+                .toggleStyle(.checkbox)
+            if duck.on {
+                HStack {
+                    Text("Down to")
+                    Slider(value: Binding(get: { duck.level }, set: { send(Duck(on: true, level: $0)) }), in: 0...1)
+                        .frame(width: 180).controlSize(.small)
+                        .accessibilityLabel("Volume of other apps during calls")
+                    Text("\(Int((duck.level * 100).rounded()))% of their volume").monospacedDigit().foregroundStyle(.secondary)
+                }
+                .padding(.leading, 20)
+            }
+            Text("A call is any app that uses the microphone and plays sound at the same time. Other sound in the same app, such as another browser tab, stays as it is.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func send(_ d: Duck) { mixer.command("duck", ["on": d.on, "level": d.level]) }
+}
+
 struct SettingsPage: View {
     @ObservedObject var mixer: Mixer
     @State private var asking = false
 
     var body: some View {
         LoginToggle()
+        DuckSetting(mixer: mixer)
         Button("Reset all apps…") { asking = true }
             .confirmationDialog("Put every app back to full volume on the default output?", isPresented: $asking) {
                 Button("Reset all apps", role: .destructive) { mixer.view.apps.forEach(mixer.reset) }

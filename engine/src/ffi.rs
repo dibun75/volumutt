@@ -6,7 +6,7 @@ use std::ffi::{CStr, CString, OsStr, c_char};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use crate::mixer::Mixer;
+use crate::mixer::{Command, Mixer};
 
 /// # Safety
 /// `p` must be null or a valid C string.
@@ -109,6 +109,24 @@ pub unsafe extern "C" fn vm_set_output(m: *const Mixer, app: *const c_char, uid:
     if let (m, Some(app), uid) = unsafe { (&*m, text(app), text(uid)) } {
         m.set_output(app, uid);
     }
+}
+
+/// Any other change, as the JSON of a `mixer::Command`. Returns false when it can't be read.
+///
+/// # Safety
+/// `m` must come from `vm_start` and `json` must be a valid C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vm_command(m: *const Mixer, json: *const c_char) -> bool {
+    // SAFETY: promised by the caller.
+    let (m, json) = unsafe { (&*m, text(json)) };
+    match serde_json::from_str::<Command>(json.unwrap_or_default()) {
+        Ok(c) => m.command(c),
+        Err(e) => {
+            eprintln!("command not understood: {e}");
+            return false;
+        }
+    }
+    true
 }
 
 /// Forgets what the user chose for this app.

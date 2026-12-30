@@ -579,6 +579,7 @@ mod tests {
             pid: 7,
             bundle: b.into(),
             playing: true,
+            recording: false,
         };
         let app = App::Bundle("com.google.Chrome".into());
         assert!(

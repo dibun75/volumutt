@@ -205,6 +205,8 @@ pub struct Process {
     pub pid: i32,
     pub bundle: String,
     pub playing: bool,
+    /// Uses a microphone or another input.
+    pub recording: bool,
 }
 
 pub fn processes() -> Vec<Process> {
@@ -218,6 +220,7 @@ pub fn processes() -> Vec<Process> {
                 pid: get(id, kAudioProcessPropertyPID, g).ok()?,
                 bundle: get_string(id, kAudioProcessPropertyBundleID).unwrap_or_default(),
                 playing: get::<u32>(id, kAudioProcessPropertyIsRunningOutput, g).unwrap_or(0) != 0,
+                recording: get::<u32>(id, kAudioProcessPropertyIsRunningInput, g).unwrap_or(0) != 0,
             })
         })
         .collect()
