@@ -353,9 +353,9 @@ impl Eq {
         }
         let max_db = (DB_PER_SECOND * STEP_FRAMES as f64 / self.rate) as f32;
         for part in frames.chunks_mut(STEP_FRAMES) {
-            // In step with the filters. If it came back up faster, the bands that still lift would be too loud.
+            // Down ahead of the filters and up in step with them. Otherwise bands that lift would be too loud for a moment.
             let from = self.level();
-            self.level_db += (self.words[1] - self.level_db).clamp(-max_db, max_db);
+            self.level_db += (self.words[1] - self.level_db).clamp(-3.0 * max_db, max_db);
             let slope = (self.level() - from) / part.len() as f32;
             for (i, f) in part.iter_mut().enumerate() {
                 let g = from + slope * (i + 1) as f32;

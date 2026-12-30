@@ -67,6 +67,8 @@ pub struct Choice {
     /// -1 is only left, 1 only right.
     pub balance: f32,
     pub eq: Bands,
+    /// Turns down loud passages.
+    pub even: bool,
     /// `None` follows the Mac's default output.
     pub output: Option<Output>,
     /// Plays here as well, at the same volume.
@@ -88,6 +90,7 @@ impl Default for Choice {
             muted: false,
             balance: 0.0,
             eq: Bands::default(),
+            even: false,
             output: None,
             also: Vec::new(),
             bundles: BTreeSet::new(),
@@ -136,6 +139,7 @@ impl Choice {
             && !self.muted
             && self.balance == 0.0
             && !self.eq.is_active()
+            && !self.even
             && self.output.is_none()
             && self.also.is_empty()
     }
@@ -202,6 +206,11 @@ pub enum Command {
     Also {
         app: String,
         uid: String,
+        on: bool,
+    },
+    /// Evens out the loudness of an app, or not.
+    Even {
+        app: String,
         on: bool,
     },
     AppEq {
@@ -488,6 +497,7 @@ struct Shape {
     gain: f32,
     balance: f32,
     boost: bool,
+    even: bool,
     filters: Vec<Filter>,
 }
 
@@ -551,6 +561,7 @@ struct AppView<'a> {
     muted: bool,
     balance: f32,
     eq: Bands,
+    even: bool,
     pinned: bool,
     ignored: bool,
     output: Option<OutputView<'a>>,
@@ -677,6 +688,7 @@ impl Mixer {
                 c.also.retain(|x| x.uid != uid);
                 c.also.extend(o.filter(|_| on));
             }
+            Command::Even { app, on } => s.choice(&app).even = on,
             Command::AppEq { app, eq } => s.choice(&app).eq = eq.clamped(),
             Command::OutputEq { uid, eq } => s.device(&uid).eq = eq.clamped(),
             Command::Pin { app, on } => s.choice(&app).pinned = on,
@@ -761,6 +773,7 @@ impl Mixer {
                     muted: c.muted,
                     balance: c.balance,
                     eq: c.eq,
+                    even: c.even,
                     pinned: c.pinned,
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
@@ -788,6 +801,7 @@ impl Mixer {
                     muted: c.muted,
                     balance: c.balance,
                     eq: c.eq,
+                    even: c.even,
                     pinned: c.pinned,
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
@@ -1181,6 +1195,7 @@ impl State {
             gain: c.gain().min(most) * duck,
             balance: c.balance,
             boost,
+            even: c.even,
             filters: bands
                 .into_iter()
                 .flatten()
@@ -1212,6 +1227,7 @@ impl State {
         slot.need = need;
         slot.shared.set_balance(shape.balance);
         slot.shared.set_boost(shape.boost);
+        slot.shared.set_even(shape.even);
         if slot.filters != shape.filters {
             slot.shared.eq.set(&shape.filters);
             slot.filters = shape.filters;

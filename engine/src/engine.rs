@@ -82,6 +82,7 @@ pub struct RouteShared {
     volume: AtomicU32,
     balance: AtomicU32,
     boost: AtomicBool,
+    even: AtomicBool,
     pub eq: eq::Shared,
     /// Loudest input sample since the last [`take_peak`](Self::take_peak).
     peak: AtomicU32,
@@ -110,11 +111,15 @@ impl RouteShared {
     pub fn set_boost(&self, on: bool) {
         self.boost.store(on, Relaxed);
     }
+    pub fn set_even(&self, on: bool) {
+        self.even.store(on, Relaxed);
+    }
     pub fn sound(&self) -> Sound {
         Sound {
             volume: self.volume(),
             balance: f32::from_bits(self.balance.load(Relaxed)),
             boost: self.boost.load(Relaxed),
+            even: self.even.load(Relaxed),
         }
     }
     pub fn take_peak(&self) -> f32 {

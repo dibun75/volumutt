@@ -17,7 +17,12 @@ pub struct Sound {
     pub balance: f32,
     /// Lets `volume` go up to [`MAX_BOOST`], with a limiter behind it.
     pub boost: bool,
+    /// Turns loud passages down towards [`EVEN_LEVEL`].
+    pub even: bool,
 }
+
+/// Average level of quiet to normal speech, -20 dB below full scale. Louder sound comes down to about this.
+const EVEN_LEVEL: f32 = 0.1;
 
 /// Twice the level, or 6 dB.
 pub const MAX_BOOST: f32 = 2.0;
@@ -28,6 +33,7 @@ impl Default for Sound {
             volume: 1.0,
             balance: 0.0,
             boost: false,
+            even: false,
         }
     }
 }
@@ -59,6 +65,51 @@ pub fn clamp_to(volume: f32, max: f32) -> f32 {
         0.0
     } else {
         volume.clamp(0.0, max)
+    }
+}
+
+/// Follows how loud the sound is on average, and slowly turns down what is above [`EVEN_LEVEL`]. Never turns anything up.
+struct Leveler {
+    power: f32,
+    gain: f32,
+    /// Shares of the way per frame: for measuring, for turning down and for coming back.
+    listen: f32,
+    down: f32,
+    up: f32,
+}
+
+impl Leveler {
+    fn new(rate: f64) -> Self {
+        let share = |seconds: f64| (1.0 - (-1.0 / (seconds * rate)).exp()) as f32;
+        Self {
+            power: 0.0,
+            gain: 1.0,
+            listen: share(0.3),
+            down: share(0.1),
+            up: share(1.5),
+        }
+    }
+
+    fn run(&mut self, [l, r]: [f32; 2], on: bool) -> [f32; 2] {
+        if !on && self.gain == 1.0 {
+            return [l, r];
+        }
+        let now = (l * l).max(r * r);
+        if now.is_finite() {
+            self.power += (now - self.power) * self.listen;
+        }
+        let level = self.power.sqrt();
+        let want = if on && level > EVEN_LEVEL {
+            EVEN_LEVEL / level
+        } else {
+            1.0
+        };
+        let share = if want < self.gain { self.down } else { self.up };
+        self.gain += (want - self.gain) * share;
+        if self.gain > 0.9999 && want == 1.0 {
+            self.gain = 1.0;
+        }
+        [l * self.gain, r * self.gain]
     }
 }
 
@@ -128,6 +179,7 @@ const MAX_FRAMES: usize = 16_384;
 /// Everything that happens to an app's sound between the tap and the output. Starts silent.
 pub struct Chain {
     gain: [Ramp; 2],
+    leveler: Leveler,
     eq: Eq,
     limiter: Limiter,
     /// Finished stereo frames, waiting to be spread over the output's channels.
@@ -138,6 +190,7 @@ impl Chain {
     pub fn new(rate: f64) -> Self {
         Self {
             gain: [(); 2].map(|()| Ramp::new(0.0, rate, 20.0)),
+            leveler: Leveler::new(rate),
             eq: Eq::new(rate),
             limiter: Limiter::new(rate),
             done: vec![[0.0; 2]; MAX_FRAMES],
@@ -165,7 +218,7 @@ impl Chain {
         for (frame, out) in input.chunks_exact(in_ch).zip(&mut self.done) {
             let l = frame[0];
             let r = if in_ch > 1 { frame[1] } else { l };
-            *out = [l, r];
+            *out = self.leveler.run([l, r], sound.even);
         }
         let shaped = self.eq.run(eq, &mut self.done[..frames]);
         for out in &mut self.done[..frames] {
@@ -404,7 +457,11 @@ mod tests {
     fn curve(db: f32) -> Vec<eq::Filter> {
         (0..10)
             .map(|i| eq::Filter {
-                kind: eq::Kind::Peak,
+                kind: match i {
+                    0 => eq::Kind::LowShelf,
+                    9 => eq::Kind::HighShelf,
+                    _ => eq::Kind::Peak,
+                },
                 freq: 31.25 * 2f32.powi(i),
                 db: if i % 2 == 0 { db } else { -db },
                 q: 1.41,
@@ -444,6 +501,56 @@ mod tests {
     }
 
     #[test]
+    fn evening_out_lowers_loud_sound_only() {
+        let even = |on| Sound {
+            even: on,
+            ..loud(1.0)
+        };
+        let settle = |level: f32| {
+            let mut g = full();
+            let input: Vec<f32> = tone(997.0).iter().map(|s| s * level).collect();
+            let mut last = 0.0f32;
+            for _ in 0..40 {
+                last = run(&mut g, even(true), &input, 2, 2)
+                    .iter()
+                    .fold(0.0, |m, s| m.max(s.abs()));
+            }
+            last / level
+        };
+        // Quiet sound stays exactly as it is. Full scale and half of it end up at the same level.
+        assert_eq!(settle(0.05), 1.0);
+        assert!((settle(1.0) - 0.5 * settle(0.5)).abs() < 0.01 && settle(1.0) < 0.2);
+
+        // Going on, loud, quiet and off again: never louder than it came, and no clicks.
+        let (mut g, w) = (full(), std::f32::consts::TAU * 100.0 / 48_000.0);
+        let mut all = Vec::new();
+        for (on, level) in [
+            (true, 1.0),
+            (true, 1.0),
+            (false, 1.0),
+            (true, 1.0),
+            (false, 1.0),
+        ] {
+            let input: Vec<f32> = tone(100.0).iter().map(|s| s * level).collect();
+            for (block, out) in input
+                .chunks(1024)
+                .map(|b| (b, run(&mut g, even(on), b, 2, 2)))
+            {
+                assert!(block.iter().zip(&out).all(|(i, o)| o.abs() <= i.abs()));
+                all.extend(out.chunks(2).map(|c| c[0]));
+            }
+        }
+        let bend = all
+            .windows(3)
+            .map(|v| (v[2] - 2.0 * v[1] + v[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(bend < 1.5 * w * w, "{bend}");
+        // A broken sample doesn't silence the app for good.
+        run(&mut g, even(true), &[f32::NAN, f32::INFINITY], 2, 2);
+        assert!(run(&mut g, even(true), &[0.05; 2], 2, 2)[0] > 0.0);
+    }
+
+    #[test]
     fn does_not_allocate() {
         let mut g = Chain::new(48_000.0);
         let input = [0.1; 1024];
@@ -457,7 +564,14 @@ mod tests {
                     channels: 2,
                     data: &mut out,
                 };
-                let s = if i % 2 == 0 { loud(0.5) } else { boosted(2.0) };
+                let s = if i % 2 == 0 {
+                    loud(0.5)
+                } else {
+                    Sound {
+                        even: true,
+                        ..boosted(2.0)
+                    }
+                };
                 g.render(s, &shared, &input, 2, [o].into_iter(), 2);
             }
         });

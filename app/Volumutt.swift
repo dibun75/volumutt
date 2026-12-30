@@ -42,6 +42,7 @@ struct AppRow: Decodable, Equatable, Identifiable {
     var top: Float { boost == true ? 2 : 1 }
     var balance: Float? = 0
     var eq: Bands? = nil
+    var even: Bool? = false
     var pinned: Bool? = false
     var ignored: Bool? = false
     let output: Output?
@@ -385,6 +386,8 @@ struct AppRowView: View {
 
     private var moreMenu: some View {
         Menu {
+            Toggle("Even out loudness", isOn: Binding(
+                get: { app.even == true }, set: { mixer.command("even", ["app": app.id, "on": $0]) }))
             Toggle("Show balance", isOn: $showsMore)
             Toggle("Show equaliser", isOn: $showsEq)
             Toggle("Allow up to 200%", isOn: Binding(
