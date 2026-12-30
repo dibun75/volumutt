@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1fa392"/><stop offset="1" stop-color="#0c5a58"/></linearGradient></defs>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1fa392"/><stop offset="1" stop-color="#0c5a58"/></linearGradient><clipPath id="head"><path d="M512 284c128 0 206 84 206 214 0 150-84 284-206 284S306 648 306 498c0-130 78-214 206-214z"/></clipPath></defs>
 <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
 <path d="M512 300c-28-34-20-62 2-84 2 22 14 30 30 34-6 16-2 30 8 44z" fill="#fff3df"/>
 <path d="M512 284c128 0 206 84 206 214 0 150-84 284-206 284S306 648 306 498c0-130 78-214 206-214z" fill="#fff3df"/>
-<path d="M560 290c98 18 158 96 158 208 0 40-6 78-17 113-78 12-141-46-151-131-8-70-2-138 10-190z" fill="#d98a45"/>
+<path d="M562 260h180v350c-100 16-181-34-192-130-8-76-2-150 12-220z" fill="#d98a45" clip-path="url(#head)"/>
 <rect x="204" y="322" width="132" height="380" rx="66" fill="#8a4b22"/>
 <rect x="688" y="322" width="132" height="380" rx="66" fill="#8a4b22"/>
 <rect x="259" y="372" width="22" height="280" rx="11" fill="#fff3df" opacity=".55"/>
