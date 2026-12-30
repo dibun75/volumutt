@@ -1,9 +1,15 @@
 #!/bin/sh
 # Test 3. Save your work first. Asks for your password: only an administrator may schedule a wake-up.
 #   scripts/test-sleep.sh try    one sleep, which YOU end with the keyboard. Do this first.
+#   scripts/test-sleep.sh lid    10 sleeps on a MacBook, by closing and opening the lid yourself. No password needed.
 #   scripts/test-sleep.sh        20 sleeps that wake by themselves (about 20 minutes)
 cd "$(dirname "$0")" || exit 1
 mkdir -p ../logs
+if [ "$1" = lid ]; then
+  echo "Unplug any external screen. When it says 'waiting for sleep': close the lid, count to 20, open it and unlock."
+  echo "Then wait for the next 'waiting for sleep'. You should hear the quiet hum again each time."
+  exec ./engine.sh recover --sleep --rounds "${2:-10}"
+fi
 proof=../logs/keyboard-wakes
 if [ "$1" != try ] && [ ! -f "$proof" ]; then
   echo "First run: $PWD/test-sleep.sh try"
