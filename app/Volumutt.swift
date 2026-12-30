@@ -22,6 +22,9 @@ struct AppRow: Decodable, Equatable, Identifiable {
     let playing: Bool
     var volume: Float
     var muted: Bool
+    var boost: Bool? = false
+    /// Right end of the slider.
+    var top: Float { boost == true ? 2 : 1 }
     var balance: Float? = 0
     var pinned: Bool? = false
     var ignored: Bool? = false
@@ -185,7 +188,7 @@ final class Mixer: ObservableObject {
     /// Moves a volume by a small step from where it is now.
     func nudge(_ id: String, _ by: Float) {
         guard let app = view.apps.first(where: { $0.id == id }) else { return }
-        setVolume(app, min(max(app.volume + by, 0), 1))
+        setVolume(app, min(max(app.volume + by, 0), app.top))
     }
 
     func toggleMic() { command("mute_mic") }
@@ -292,7 +295,7 @@ struct AppRowView: View {
                     .buttonStyle(.plain)
                     .help(app.muted ? "Unmute" : "Mute")
                     .accessibilityLabel(app.muted ? "Unmute \(app.name)" : "Mute \(app.name)")
-                    Slider(value: Binding(get: { app.volume }, set: { mixer.setVolume(app, $0) }), in: 0...1)
+                    Slider(value: Binding(get: { app.volume }, set: { mixer.setVolume(app, $0) }), in: 0...app.top)
                         .controlSize(.small)
                         .opacity(app.muted ? 0.4 : 1)
                         .modifier(ScrollSteps { mixer.nudge(app.id, $0) })
@@ -316,6 +319,8 @@ struct AppRowView: View {
     private var moreMenu: some View {
         Menu {
             Toggle("Show balance", isOn: $showsMore)
+            Toggle("Allow up to 200%", isOn: Binding(
+                get: { app.boost == true }, set: { mixer.command("boost", ["app": app.id, "on": $0]) }))
             Toggle("Pin to the top", isOn: Binding(
                 get: { app.pinned == true }, set: { mixer.command("pin", ["app": app.id, "on": $0]) }))
             Button("Ignore this app") { mixer.command("ignore", ["app": app.id, "on": true]) }

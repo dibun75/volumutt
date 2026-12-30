@@ -58,8 +58,10 @@ fn number_doubles(outputs: &mut [Output]) {
 #[serde(default)]
 pub struct Choice {
     pub name: String,
-    /// Slider position from 0 to 1.
+    /// Slider position from 0 to 1, or to 2 with `boost`.
     pub volume: f32,
+    /// The user lets this app go above 100%.
+    pub boost: bool,
     pub muted: bool,
     /// -1 is only left, 1 only right.
     pub balance: f32,
@@ -78,6 +80,7 @@ impl Default for Choice {
         Self {
             name: String::new(),
             volume: 1.0,
+            boost: false,
             muted: false,
             balance: 0.0,
             output: None,
@@ -123,21 +126,28 @@ impl Choice {
 
     /// Nothing changed, so macOS can play the app by itself.
     fn is_plain(&self) -> bool {
-        self.volume >= 1.0 && !self.muted && self.balance == 0.0 && self.output.is_none()
+        self.volume == 1.0 && !self.muted && self.balance == 0.0 && self.output.is_none()
     }
 
     /// Nothing worth saving.
     fn is_untouched(&self) -> bool {
-        self.is_plain() && !self.pinned && !self.ignored
+        self.is_plain() && !self.boost && !self.pinned && !self.ignored
     }
 
     /// Ears hear loudness roughly in ratios. Squaring makes the middle of the slider sound like about half.
     fn gain(&self) -> f32 {
         if self.muted {
             0.0
+        } else if self.volume > 1.0 {
+            self.volume
         } else {
             self.volume * self.volume
         }
+    }
+
+    fn set_volume(&mut self, v: f32) {
+        let max = if self.boost { dsp::MAX_BOOST } else { 1.0 };
+        self.volume = dsp::clamp_to(v, max);
     }
 }
 
@@ -171,6 +181,11 @@ pub enum Command {
     Balance {
         app: String,
         to: f32,
+    },
+    /// Lets an app go above 100%, or not.
+    Boost {
+        app: String,
+        on: bool,
     },
     Pin {
         app: String,
@@ -353,7 +368,7 @@ impl Settings {
         });
         let scenes = s.scenes.iter_mut().flat_map(|x| x.apps.values_mut());
         for c in s.apps.values_mut().chain(scenes) {
-            c.volume = dsp::clamp(c.volume);
+            c.set_volume(c.volume);
             c.balance = balance(c.balance);
         }
         for d in s.devices.values_mut() {
@@ -465,6 +480,7 @@ struct AppView<'a> {
     running: bool,
     playing: bool,
     volume: f32,
+    boost: bool,
     muted: bool,
     balance: f32,
     pinned: bool,
@@ -544,7 +560,7 @@ impl Mixer {
     }
 
     pub fn set_volume(&self, app: &str, volume: f32) {
-        self.change(app, |c| c.volume = dsp::clamp(volume));
+        self.change(app, |c| c.set_volume(volume));
     }
 
     pub fn set_muted(&self, app: &str, muted: bool) {
@@ -579,6 +595,11 @@ impl Mixer {
                 }
             }
             Command::Balance { app, to } => s.choice(&app).balance = balance(to),
+            Command::Boost { app, on } => {
+                let c = s.choice(&app);
+                c.boost = on;
+                c.set_volume(c.volume);
+            }
             Command::Pin { app, on } => s.choice(&app).pinned = on,
             Command::Ignore { app, on } => s.choice(&app).ignored = on,
             Command::ResetApp { app } => {
@@ -625,13 +646,7 @@ impl Mixer {
             let there = |o: &Output| s.outputs.iter().any(|x| x.uid == o.uid);
             c.output.as_ref().is_some_and(|o| !there(o))
         };
-        let order = s.fallback();
-        let plays_on = |c: &Choice| {
-            let there = |u: &str| s.outputs.iter().any(|x| x.uid == u);
-            let uid = engine::choose(c.output.as_ref().map(|o| o.uid.as_str()), &order, there);
-            uid.and_then(|u| s.outputs.iter().find(|x| x.uid == u))
-                .map_or(s.default_uid.as_str(), |x| &x.uid)
-        };
+        let plays_on = |c: &Choice| s.plays_on(c);
         let mut apps: Vec<AppView> = s
             .rows
             .iter()
@@ -645,6 +660,7 @@ impl Mixer {
                     running: true,
                     playing: r.playing,
                     volume: c.volume,
+                    boost: c.boost,
                     muted: c.muted,
                     balance: c.balance,
                     pinned: c.pinned,
@@ -669,6 +685,7 @@ impl Mixer {
                     running: false,
                     playing: false,
                     volume: c.volume,
+                    boost: c.boost,
                     muted: c.muted,
                     balance: c.balance,
                     pinned: c.pinned,
@@ -883,6 +900,21 @@ impl Inner {
 }
 
 impl State {
+    /// The uid of the output this app uses, or would use.
+    fn plays_on(&self, c: &Choice) -> &str {
+        let order = self.fallback();
+        let there = |u: &str| self.outputs.iter().any(|x| x.uid == u);
+        let uid = engine::choose(c.output.as_ref().map(|o| o.uid.as_str()), &order, there);
+        uid.and_then(|u| self.outputs.iter().find(|x| x.uid == u))
+            .map_or(self.default_uid.as_str(), |x| &x.uid)
+    }
+
+    /// An output with a volume limit doesn't get boosted sound: that would go around the limit.
+    fn may_boost(&self, c: &Choice) -> bool {
+        let d = self.settings.devices.get(self.plays_on(c));
+        c.boost && d.is_none_or(|d| d.max.is_none())
+    }
+
     /// Silences all microphones or puts them back, including ones that were plugged in since.
     fn mics(&mut self) {
         let all = hal::microphones();
@@ -962,7 +994,8 @@ impl State {
     fn sync(&mut self, id: &str, inner: &Inner) {
         let choice = self.settings.apps.get(id).cloned().unwrap_or_default();
         let duck = self.calls.gain(self.settings.duck, id);
-        let gain = choice.gain() * duck;
+        let boost = self.may_boost(&choice);
+        let gain = choice.gain().min(if boost { dsp::MAX_BOOST } else { 1.0 }) * duck;
         let plain = choice.is_plain() && duck >= 1.0;
         let playing = self.rows.get(id).is_some_and(|r| r.playing);
         let slot = self.slots.get_mut(id);
@@ -1010,6 +1043,7 @@ impl State {
             self.next_id += 1;
         }
         slot.shared.set_balance(choice.balance);
+        slot.shared.set_boost(boost);
         if fresh
             || slot.need != need
             || slot.output != output
@@ -1199,6 +1233,31 @@ mod tests {
         assert_eq!(over_limit(0.8, 0.5), Some(0.5));
         assert_eq!(over_limit(0.5, 0.5), None);
         assert_eq!(over_limit(0.1, 0.5), None);
+    }
+
+    #[test]
+    fn only_boosted_apps_go_above_full_volume() {
+        let mut c = Choice::default();
+        c.set_volume(1.5);
+        assert_eq!((c.volume, c.gain()), (1.0, 1.0));
+        c.boost = true;
+        c.set_volume(1.5);
+        assert_eq!((c.volume, c.gain()), (1.5, 1.5));
+        c.set_volume(7.0);
+        assert_eq!(c.gain(), dsp::MAX_BOOST);
+        let mut s = State {
+            default_uid: "a".into(),
+            ..State::default()
+        };
+        assert!(s.may_boost(&c));
+        s.device("a").max = Some(0.5);
+        assert!(!s.may_boost(&c));
+        // An app that may be boosted but isn't needs no route, and the permission is still saved.
+        let ready = Choice {
+            boost: true,
+            ..Choice::default()
+        };
+        assert!(ready.is_plain() && !ready.is_untouched());
     }
 
     #[test]

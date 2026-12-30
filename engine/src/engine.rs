@@ -77,6 +77,7 @@ pub struct RouteSpec {
 pub struct RouteShared {
     volume: AtomicU32,
     balance: AtomicU32,
+    boost: AtomicBool,
     /// Loudest input sample since the last [`take_peak`](Self::take_peak).
     peak: AtomicU32,
     /// Frames of input that held any sound since the last start.
@@ -91,7 +92,8 @@ pub struct RouteShared {
 
 impl RouteShared {
     pub fn set_volume(&self, v: f32) {
-        self.volume.store(dsp::clamp(v).to_bits(), Relaxed);
+        self.volume
+            .store(dsp::clamp_to(v, dsp::MAX_BOOST).to_bits(), Relaxed);
     }
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Relaxed))
@@ -99,10 +101,15 @@ impl RouteShared {
     pub fn set_balance(&self, b: f32) {
         self.balance.store(b.to_bits(), Relaxed);
     }
+    /// Without this, a volume above 1 counts as 1.
+    pub fn set_boost(&self, on: bool) {
+        self.boost.store(on, Relaxed);
+    }
     pub fn sound(&self) -> Sound {
         Sound {
             volume: self.volume(),
             balance: f32::from_bits(self.balance.load(Relaxed)),
+            boost: self.boost.load(Relaxed),
         }
     }
     pub fn take_peak(&self) -> f32 {

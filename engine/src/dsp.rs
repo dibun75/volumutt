@@ -13,13 +13,19 @@ pub struct Sound {
     pub volume: f32,
     /// -1 is only left, 0 the middle, 1 only right.
     pub balance: f32,
+    /// Lets `volume` go up to [`MAX_BOOST`], with a limiter behind it.
+    pub boost: bool,
 }
+
+/// Twice the level, or 6 dB.
+pub const MAX_BOOST: f32 = 2.0;
 
 impl Default for Sound {
     fn default() -> Self {
         Self {
             volume: 1.0,
             balance: 0.0,
+            boost: false,
         }
     }
 }
@@ -27,7 +33,11 @@ impl Default for Sound {
 impl Sound {
     /// Volume of the left and right side. Balance only ever lowers the other side.
     fn sides(&self) -> [f32; 2] {
-        let v = clamp(self.volume);
+        let v = if self.boost {
+            clamp_to(self.volume, MAX_BOOST)
+        } else {
+            clamp(self.volume)
+        };
         let b = if self.balance.is_nan() {
             0.0
         } else {
@@ -39,10 +49,48 @@ impl Sound {
 
 /// Never above 1.0, so an app can't come out louder than it plays. NaN counts as silence.
 pub fn clamp(volume: f32) -> f32 {
+    clamp_to(volume, 1.0)
+}
+
+pub fn clamp_to(volume: f32, max: f32) -> f32 {
     if volume.is_nan() {
         0.0
     } else {
-        volume.clamp(0.0, 1.0)
+        volume.clamp(0.0, max)
+    }
+}
+
+/// Turns both sides down together the moment a sample would go above full scale, then slowly lets go.
+struct Limiter {
+    gain: f32,
+    release: f32,
+}
+
+impl Limiter {
+    fn new(rate: f64) -> Self {
+        Self {
+            gain: 1.0,
+            release: (1.0 - (-1.0 / (0.1 * rate)).exp()) as f32,
+        }
+    }
+
+    fn run(&mut self, [l, r]: [f32; 2], on: bool) -> [f32; 2] {
+        if !on && self.gain >= 1.0 {
+            return [l, r];
+        }
+        let peak = l.abs().max(r.abs());
+        let most = if on && peak > 1.0 { 1.0 / peak } else { 1.0 };
+        self.gain = (self.gain + (1.0 - self.gain) * self.release).min(most);
+        if self.gain > 0.99999 {
+            self.gain = 1.0;
+        }
+        let out = [l * self.gain, r * self.gain];
+        // Only catches rounding.
+        if on {
+            out.map(|s| s.clamp(-1.0, 1.0))
+        } else {
+            out
+        }
     }
 }
 
@@ -78,6 +126,7 @@ const MAX_FRAMES: usize = 16_384;
 /// Everything that happens to an app's sound between the tap and the output. Starts silent.
 pub struct Chain {
     gain: [Ramp; 2],
+    limiter: Limiter,
     /// Finished stereo frames, waiting to be spread over the output's channels.
     done: Vec<[f32; 2]>,
 }
@@ -86,6 +135,7 @@ impl Chain {
     pub fn new(rate: f64) -> Self {
         Self {
             gain: [(); 2].map(|()| Ramp::new(0.0, rate, 20.0)),
+            limiter: Limiter::new(rate),
             done: vec![[0.0; 2]; MAX_FRAMES],
         }
     }
@@ -110,10 +160,10 @@ impl Chain {
         for (frame, out) in input.chunks_exact(in_ch).zip(&mut self.done) {
             let l = frame[0];
             let r = if in_ch > 1 { frame[1] } else { l };
-            *out = [
-                l * self.gain[0].next(sides[0]),
-                r * self.gain[1].next(sides[1]),
-            ];
+            let (a, b) = (self.gain[0].next(sides[0]), self.gain[1].next(sides[1]));
+            // Also while a boost that was just switched off is still fading.
+            let on = sound.boost || a > 1.0 || b > 1.0;
+            *out = self.limiter.run([l * a, r * b], on);
         }
         let done = &self.done[..frames];
         let mut first = 0; // index of this buffer's first channel within the device
@@ -224,6 +274,7 @@ mod tests {
         let at = |b| Sound {
             volume: 0.5,
             balance: b,
+            ..Sound::default()
         };
         assert_eq!(at(0.0).sides(), [0.5, 0.5]);
         assert_eq!(at(-1.0).sides(), [0.5, 0.0]);
@@ -238,6 +289,82 @@ mod tests {
         assert_eq!(run(&mut full(), right, &[0.5, 0.5], 2, 1), [0.5]);
     }
 
+    /// 100 ms of a full-scale tone, the same on both sides.
+    fn tone(freq: f32) -> Vec<f32> {
+        let w = std::f32::consts::TAU * freq / 48_000.0;
+        (0..4800).flat_map(|i| [(w * i as f32).sin(); 2]).collect()
+    }
+
+    /// Goes through `sounds`, 100 ms each, and returns the left side.
+    fn journey(sounds: &[Sound], freq: f32) -> Vec<f32> {
+        let (mut g, input) = (full(), tone(freq));
+        let mut all = Vec::new();
+        for s in sounds {
+            // Callbacks bring 512 frames at a time.
+            for block in input.chunks(1024) {
+                all.extend(run(&mut g, *s, block, 2, 2).chunks(2).map(|c| c[0]));
+            }
+        }
+        all
+    }
+
+    fn boosted(volume: f32) -> Sound {
+        Sound {
+            boost: true,
+            ..loud(volume)
+        }
+    }
+
+    #[test]
+    fn boost_is_louder_but_never_above_full_scale() {
+        // Quiet sound really doubles.
+        let quiet = run(&mut full(), boosted(2.0), &[0.1; 4000], 2, 2);
+        assert!((quiet[3999] - 0.2).abs() < 1e-6);
+        // Full-scale sound, a sudden burst, and broken samples stay within full scale.
+        for f in [50.0, 997.0, 15_000.0] {
+            let v = journey(&[boosted(2.0), loud(2.0), boosted(9.0), loud(0.5)], f);
+            assert!(v.iter().all(|s| s.abs() <= 1.0), "{f} Hz");
+        }
+        let burst: Vec<f32> = (0..2000)
+            .map(|i| if i < 1000 { 0.0 } else { 40.0 })
+            .collect();
+        let out = run(&mut full(), boosted(2.0), &burst, 2, 2);
+        assert!(out.iter().all(|s| s.abs() <= 1.0));
+        // Without boost a volume above 1 means 1.
+        assert_eq!(run(&mut full(), loud(2.0), &[0.5; 2], 2, 2), [0.5; 2]);
+    }
+
+    #[test]
+    fn changing_the_sound_never_clicks() {
+        let left = Sound {
+            balance: -1.0,
+            ..loud(1.0)
+        };
+        let right = Sound {
+            balance: 1.0,
+            ..loud(1.0)
+        };
+        let all = [
+            loud(1.0),
+            right,
+            left,
+            boosted(2.0),
+            loud(1.0),
+            boosted(1.5),
+            loud(0.0),
+            loud(1.0),
+        ];
+        let v = journey(&all, 100.0);
+        // The steepest a doubled 100 Hz tone gets, plus one step of the 20 ms fade.
+        let most = 2.0 * std::f32::consts::TAU * 100.0 / 48_000.0 + 1.0 / 960.0;
+        let step = v
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        // The tone restarts at zero every 100 ms, which is a whole number of waves, so it has no step of its own.
+        assert!(step <= most, "{step} > {most}");
+    }
+
     #[test]
     fn does_not_allocate() {
         let mut g = Chain::new(48_000.0);
@@ -245,12 +372,13 @@ mod tests {
         let mut out = [0.0; 1024];
         let before = crate::rt::allocs();
         crate::rt::guard(|| {
-            for _ in 0..100 {
+            for i in 0..100 {
                 let o = OutBuf {
                     channels: 2,
                     data: &mut out,
                 };
-                g.render(loud(0.5), &input, 2, [o].into_iter(), 2);
+                let s = if i % 2 == 0 { loud(0.5) } else { boosted(2.0) };
+                g.render(s, &input, 2, [o].into_iter(), 2);
             }
         });
         assert_eq!(crate::rt::allocs(), before);
