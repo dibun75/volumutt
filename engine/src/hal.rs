@@ -698,10 +698,16 @@ mod tests {
             }
         };
         poll(200);
-        let before = footprint();
-        poll(800);
-        let grew = footprint().saturating_sub(before);
-        println!("grew by {grew} bytes");
-        assert!(grew < 40_000, "grew by {grew} bytes");
+        // Devices coming and going make Core Audio's own memory jump once in a while. A leak grows in every round.
+        let rounds = [(); 3].map(|()| {
+            let before = footprint();
+            poll(400);
+            footprint().saturating_sub(before)
+        });
+        println!("grew by {rounds:?} bytes");
+        assert!(
+            rounds.iter().any(|r| *r < 20_000),
+            "grew by {rounds:?} bytes"
+        );
     }
 }

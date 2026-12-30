@@ -16,6 +16,15 @@ use crate::tone::Checker;
 const TICK: Duration = Duration::from_millis(250);
 /// Keep running this long after an app stops, so short pauses don't cost a restart.
 const LINGER: Duration = Duration::from_secs(2);
+
+/// How long to keep `output` open after the app stops. Bluetooth starts its music stream only when the device goes from
+/// unused to used. If we held it open through a pause, a stalled stream could not recover when the app plays again.
+fn linger(output: &Device) -> Duration {
+    match output.transport.as_str() {
+        "blue" | "blea" => Duration::ZERO,
+        _ => LINGER,
+    }
+}
 /// No callbacks for this long means the route is stuck.
 const STUCK: Duration = Duration::from_secs(1);
 
@@ -336,10 +345,12 @@ impl Route {
                 return;
             }
         };
-        if mine.iter().any(|p| p.playing) {
+        let playing = mine.iter().any(|p| p.playing);
+        if playing {
             self.last_playing = Some(now);
         }
-        let should_run = self.last_playing.is_some_and(|t| now - t < LINGER);
+        let hold = linger(&wanted.device);
+        let should_run = playing || self.last_playing.is_some_and(|t| now - t < hold);
 
         let control = self.spec.control && hearing.trusted.load(Relaxed);
         let mut why = match &self.live {
@@ -545,6 +556,14 @@ mod tests {
         assert_eq!(pick_output(Some("airpods"), &both[..1], Some(&a)), Some(&a));
         assert_eq!(pick_output(None, &both, Some(&a)), Some(&a));
         assert_eq!(pick_output(Some("airpods"), &[], None), None);
+    }
+
+    #[test]
+    fn bluetooth_is_released_as_soon_as_the_app_stops() {
+        let mut d = dev("airpods");
+        assert_eq!(linger(&d), LINGER);
+        d.transport = "blue".into();
+        assert_eq!(linger(&d), Duration::ZERO);
     }
 
     #[test]
