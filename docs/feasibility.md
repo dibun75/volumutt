@@ -180,4 +180,11 @@ Mac mini M4 Pro, macOS 27.3, 48 kHz.
 - **Test 4, echo check: no echo.** A separate short Meet call, both sides unmuted, AirPods on the desk by the Mac as its
   microphone and output. Arunav spoke into the phone from another room and did not hear their own voice come back.
 
+**2026-12-30, finished app, AirPods in and out of the case while a video plays in Firefox:** once, the sound vanished after the
+AirPods came back. They refused the music stream, macOS fell back to call mode, and the stream never restarted. Firefox had
+opened them first, so the stall probably starts outside Volumutt, but we kept the AirPods open while Firefox stopped for 0.7 s,
+which probably blocked the recovery. We now release Bluetooth outputs as soon as the app pauses. After that, 3 of 3 reconnects
+worked and the stream started each time. The stall did not happen again, so the fix is not proven on a real one. macOS pauses
+the video when AirPods leave the ears.
+
 Test 6: not run yet.
