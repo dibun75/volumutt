@@ -14,6 +14,7 @@ struct AppRow: Decodable, Equatable, Identifiable {
     let id: String
     let name: String
     let path: String
+    let running: Bool
     let playing: Bool
     var volume: Float
     var muted: Bool
@@ -28,11 +29,31 @@ struct MixerView: Decodable, Equatable {
     var defaultOutput = ""
     var needsPermission = false
 
-    static func parse(_ json: Data) -> MixerView? {
-        let d = JSONDecoder()
-        d.keyDecodingStrategy = .convertFromSnakeCase
-        return try? d.decode(MixerView.self, from: json)
+    var running: [AppRow] { apps.filter(\.running) }
+
+    /// Playing apps that come out of this output right now.
+    func playing(on o: Output) -> [AppRow] {
+        apps.filter { a in
+            a.playing && (a.outputMissing ? defaultOutput : a.output?.uid ?? defaultOutput) == o.uid
+        }
     }
+}
+
+struct Finding: Decodable, Equatable {
+    let ok: Bool
+    let text: String
+}
+
+func parse<T: Decodable>(_ json: Data) -> T? {
+    let d = JSONDecoder()
+    d.keyDecodingStrategy = .convertFromSnakeCase
+    return try? d.decode(T.self, from: json)
+}
+
+/// Reads JSON made by the engine and frees it.
+func take<T: Decodable>(_ s: UnsafeMutablePointer<CChar>) -> T? {
+    defer { vm_free(s) }
+    return parse(Data(bytes: s, count: strlen(s)))
 }
 
 @MainActor
@@ -40,6 +61,8 @@ final class Mixer: ObservableObject {
     @Published private(set) var view = MixerView()
     private var engine: OpaquePointer?
     private var timer: Timer?
+    /// The parts of the interface on screen: the menu bar panel, the window or both.
+    private var showing: Set<String> = []
 
     /// Without an engine the interface shows `demo`, for screenshots.
     init(demo: MixerView? = nil) {
@@ -60,7 +83,9 @@ final class Mixer: ObservableObject {
         engine = nil
     }
 
-    func setVisible(_ on: Bool) {
+    func setVisible(_ part: String, _ visible: Bool) {
+        if visible { showing.insert(part) } else { showing.remove(part) }
+        let on = !showing.isEmpty
         guard let e = engine else { return }
         vm_set_visible(e, on)
         timer?.invalidate()
@@ -76,9 +101,7 @@ final class Mixer: ObservableObject {
 
     private func refresh() {
         guard let e = engine else { return }
-        let s = vm_view(e)
-        defer { vm_free(s) }
-        if let v = MixerView.parse(Data(bytes: s, count: strlen(s))), v != view { view = v }
+        if let v: MixerView = take(vm_view(e)), v != view { view = v }
     }
 
     func setVolume(_ app: AppRow, _ v: Float) {
@@ -94,6 +117,14 @@ final class Mixer: ObservableObject {
         refresh()
     }
 
+    func reset(_ app: AppRow) {
+        guard let e = engine else { return }
+        vm_reset(e, app.id)
+        refresh()
+    }
+
+    static func examine() -> [Finding] { take(vm_doctor(settings)) ?? [] }
+
     func setOutput(_ app: AppRow, _ uid: String?) {
         guard let e = engine else { return }
         vm_set_output(e, app.id, uid)
@@ -102,6 +133,29 @@ final class Mixer: ObservableObject {
 }
 
 // MARK: - Interface
+
+@MainActor
+enum Icons {
+    private static var apps: [String: NSImage] = [:]
+
+    static func of(_ app: AppRow) -> NSImage {
+        if let i = apps[app.id] { return i }
+        let path = app.path.isEmpty
+            ? NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.id)?.path ?? "" : app.path
+        let i = NSWorkspace.shared.icon(forFile: path)
+        apps[app.id] = i
+        return i
+    }
+
+    /// One colour, so macOS can tint it for light and dark menu bars.
+    static let menuBar: NSImage = {
+        let i = Bundle.main.url(forResource: "menubar", withExtension: "svg").flatMap(NSImage.init(contentsOf:))
+            ?? NSImage(systemSymbolName: "slider.vertical.3", accessibilityDescription: nil) ?? NSImage()
+        i.size = NSSize(width: 18, height: 18)
+        i.isTemplate = true
+        return i
+    }()
+}
 
 struct LevelMeter: View {
     let level: Float
@@ -127,8 +181,6 @@ struct AppRowView: View {
     let app: AppRow
     @ObservedObject var mixer: Mixer
 
-    private var icon: NSImage { NSWorkspace.shared.icon(forFile: app.path) }
-
     private var outputLabel: String {
         guard let o = app.output else { return "Default output" }
         return app.outputMissing ? "\(o.name) (not connected)" : o.name
@@ -136,7 +188,7 @@ struct AppRowView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(nsImage: icon).resizable().frame(width: 30, height: 30)
+            Image(nsImage: Icons.of(app)).resizable().frame(width: 30, height: 30)
                 .opacity(app.playing ? 1 : 0.5)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
@@ -225,29 +277,40 @@ struct LoginToggle: View {
     }
 }
 
+struct Nothing: View {
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "speaker.wave.2").font(.title2)
+            Text("Nothing is playing")
+            Text("Apps appear here when they make a sound.").font(.caption)
+        }
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 24)
+    }
+}
+
+/// The panel under the menu bar icon.
 struct Panel: View {
     @ObservedObject var mixer: Mixer
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if mixer.view.needsPermission { PermissionNote() }
-            if mixer.view.apps.isEmpty {
-                VStack(spacing: 6) {
-                    Image(systemName: "speaker.wave.2").font(.title2)
-                    Text("Nothing is playing")
-                    Text("Apps appear here when they make a sound.").font(.caption)
-                }
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 24)
-            } else if mixer.view.apps.count > 6 {
+            if mixer.view.running.isEmpty {
+                Nothing()
+            } else if mixer.view.running.count > 6 {
                 ScrollView { rows }.frame(height: 420)
             } else {
                 rows
             }
             Divider()
             HStack {
-                LoginToggle()
+                Button("Open Volumutt") {
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }
@@ -255,13 +318,165 @@ struct Panel: View {
         }
         .padding(12)
         .frame(width: 340)
-        .background(WindowWatcher { mixer.setVisible($0) })
+        .background(WindowWatcher { mixer.setVisible("panel", $0) })
     }
 
     private var rows: some View {
         VStack(spacing: 0) {
-            ForEach(mixer.view.apps) { AppRowView(app: $0, mixer: mixer) }
+            ForEach(mixer.view.running) { AppRowView(app: $0, mixer: mixer) }
         }
+    }
+}
+
+// MARK: - Window
+
+enum Page: String, CaseIterable, Identifiable {
+    case apps = "Apps", outputs = "Outputs", checkup = "Check-up", settings = "Settings"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .apps: "slider.horizontal.3"
+        case .outputs: "hifispeaker"
+        case .checkup: "stethoscope"
+        case .settings: "gearshape"
+        }
+    }
+}
+
+struct MainWindow: View {
+    @ObservedObject var mixer: Mixer
+    @State var page: Page = .apps
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 40, height: 40)
+                        .accessibilityHidden(true)
+                    Text("Volumutt").font(.headline)
+                }
+                .padding(.bottom, 10)
+                ForEach(Page.allCases) { p in
+                    Button { page = p } label: {
+                        Label(p.rawValue, systemImage: p.symbol)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6).padding(.horizontal, 8)
+                            .background(page == p ? Color.accentColor.opacity(0.2) : .clear,
+                                        in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(page == p ? .isSelected : [])
+                }
+                Spacer()
+            }
+            .padding(14)
+            .frame(width: 180)
+            .background(.quaternary.opacity(0.4))
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(page.rawValue).font(.title2.bold())
+                    switch page {
+                    case .apps: AppsPage(mixer: mixer)
+                    case .outputs: OutputsPage(view: mixer.view)
+                    case .checkup: CheckupPage()
+                    case .settings: SettingsPage(mixer: mixer)
+                    }
+                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(minWidth: 640, minHeight: 420)
+    }
+}
+
+struct AppsPage: View {
+    @ObservedObject var mixer: Mixer
+
+    var body: some View {
+        let away = mixer.view.apps.filter { !$0.running }
+        if mixer.view.needsPermission { PermissionNote() }
+        if mixer.view.running.isEmpty { Nothing() }
+        ForEach(mixer.view.running) { AppRowView(app: $0, mixer: mixer) }
+        if !away.isEmpty {
+            Divider()
+            Text("Not running").font(.headline)
+            Text("Volumutt uses these settings as soon as the app opens.").font(.caption).foregroundStyle(.secondary)
+            ForEach(away) { app in
+                HStack {
+                    Image(nsImage: Icons.of(app)).resizable().frame(width: 24, height: 24).accessibilityHidden(true)
+                    Text(app.name)
+                    Spacer()
+                    Text(app.muted ? "Muted" : "\(Int((app.volume * 100).rounded()))%").foregroundStyle(.secondary)
+                    Text(app.output?.name ?? "Default output").foregroundStyle(.secondary)
+                    Button("Forget") { mixer.reset(app) }.controlSize(.small)
+                }
+            }
+        }
+    }
+}
+
+struct OutputsPage: View {
+    let view: MixerView
+
+    var body: some View {
+        ForEach(view.outputs) { o in
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "hifispeaker.fill").frame(width: 24).foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(o.name).fontWeight(.medium)
+                        if o.uid == view.defaultOutput {
+                            Text("Default").font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.quaternary, in: Capsule())
+                        }
+                    }
+                    let apps = view.playing(on: o).map(\.name)
+                    Text(apps.isEmpty ? "Nothing is playing here" : "Playing: " + apps.joined(separator: ", "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        Text("Choose an output for each app under Apps. If it disconnects, the app moves to the default output and goes back when it returns.")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct CheckupPage: View {
+    @State private var found: [Finding] = []
+
+    var body: some View {
+        ForEach(Array(found.enumerated()), id: \.offset) { _, f in
+            HStack(alignment: .top) {
+                Image(systemName: f.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(f.ok ? Color.green : Color.orange)
+                    .accessibilityLabel(f.ok ? "Fine" : "Needs a look")
+                Text(f.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        Button("Check again") { found = Mixer.examine() }
+            .onAppear { found = Mixer.examine() }
+    }
+}
+
+struct SettingsPage: View {
+    @ObservedObject var mixer: Mixer
+    @State private var asking = false
+
+    var body: some View {
+        LoginToggle()
+        Button("Reset all apps…") { asking = true }
+            .confirmationDialog("Put every app back to full volume on the default output?", isPresented: $asking) {
+                Button("Reset all apps", role: .destructive) { mixer.view.apps.forEach(mixer.reset) }
+            }
+        Divider()
+        Text("Volumutt \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
+        Text("Sound never leaves this Mac. Volumutt makes no network connections and records nothing.")
+            .font(.caption).foregroundStyle(.secondary)
     }
 }
 
@@ -317,18 +532,32 @@ struct VolumuttApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra("Volumutt", systemImage: "slider.horizontal.3") {
+        MenuBarExtra {
             Panel(mixer: AppDelegate.mixer)
+        } label: {
+            Image(nsImage: Icons.menuBar).accessibilityLabel("Volumutt")
         }
         .menuBarExtraStyle(.window)
+
+        Window("Volumutt", id: "main") {
+            MainWindow(mixer: AppDelegate.mixer)
+                .background(WindowWatcher { AppDelegate.mixer.setVisible("window", $0) })
+                // In the Dock only while the window is open.
+                .onAppear { NSApp.setActivationPolicy(.regular) }
+                .onDisappear { NSApp.setActivationPolicy(.accessory) }
+        }
+        .defaultSize(width: 720, height: 480)
     }
 }
 
-/// `--snapshot STATE.json OUT.png` draws the interface from made-up state, without starting the engine.
+/// `--snapshot STATE.json OUT.png [PAGE]` draws the panel, or a page of the window, from made-up state. No engine runs.
 @MainActor
-func snapshot(_ state: String, _ out: String) -> Bool {
-    guard let json = FileManager.default.contents(atPath: state), let demo = MixerView.parse(json) else { return false }
-    let host = NSHostingView(rootView: Panel(mixer: Mixer(demo: demo)).background(Color(nsColor: .windowBackgroundColor)))
+func snapshot(_ state: String, _ out: String, _ page: String?) -> Bool {
+    guard let json = FileManager.default.contents(atPath: state), let demo: MixerView = parse(json) else { return false }
+    let mixer = Mixer(demo: demo)
+    let root = page.flatMap(Page.init(rawValue:)).map { AnyView(MainWindow(mixer: mixer, page: $0).frame(width: 720, height: 480)) }
+        ?? AnyView(Panel(mixer: mixer))
+    let host = NSHostingView(rootView: root.background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
     window.contentView = host
     window.setContentSize(host.fittingSize)
@@ -339,17 +568,24 @@ func snapshot(_ state: String, _ out: String) -> Bool {
     return FileManager.default.createFile(atPath: out, contents: rep.representation(using: .png, properties: [:]))
 }
 
+@MainActor
+func doctor() -> Bool {
+    let found = Mixer.examine()
+    for f in found { print(f.ok ? "ok  " : "LOOK", f.text) }
+    return found.allSatisfy(\.ok)
+}
+
 @main
 enum Main {
     @MainActor
     static func main() {
         let a = CommandLine.arguments
-        if a.count == 4, a[1] == "--snapshot" {
+        if a.count >= 4, a[1] == "--snapshot" {
             _ = NSApplication.shared
-            exit(snapshot(a[2], a[3]) ? 0 : 1)
+            exit(snapshot(a[2], a[3], a.count > 4 ? a[4] : nil) ? 0 : 1)
         }
         if a.count == 2, a[1] == "doctor" {
-            exit(vm_doctor(Mixer.settings) ? 0 : 1)
+            exit(doctor() ? 0 : 1)
         }
         VolumuttApp.main()
     }

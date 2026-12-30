@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=14.2
 cargo build --release --lib
 app="build/Volumutt.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp app/Volumutt.icns app/menubar.svg "$app/Contents/Resources/"
 bin="$app/Contents/MacOS/Volumutt"
 swiftc -O -swift-version 5 -parse-as-library -target arm64-apple-macosx14.2 \
   -import-objc-header engine/include/volumutt.h app/Volumutt.swift \
@@ -19,6 +20,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleIdentifier</key><string>dev.volumutt.app</string>
 <key>CFBundleName</key><string>Volumutt</string>
 <key>CFBundleExecutable</key><string>Volumutt</string>
+<key>CFBundleIconFile</key><string>Volumutt</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>0.0.1</string>

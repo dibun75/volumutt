@@ -49,23 +49,22 @@ pub unsafe extern "C" fn vm_view(m: *const Mixer) -> *mut c_char {
     CString::new(json).unwrap_or_default().into_raw()
 }
 
-/// Prints the `volumutt doctor` report. Returns whether everything looks fine. Needs no mixer.
+/// Examines this Mac for `volumutt doctor`. Returns JSON to free with `vm_free`. Needs no mixer.
 ///
 /// # Safety
 /// `settings` must be a valid C string: the path of the settings file.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn vm_doctor(settings: *const c_char) -> bool {
+pub unsafe extern "C" fn vm_doctor(settings: *const c_char) -> *mut c_char {
     // SAFETY: promised by the caller.
     let path = Path::new(OsStr::from_bytes(
         unsafe { CStr::from_ptr(settings) }.to_bytes(),
     ));
-    let (text, good) = crate::doctor::report(path);
-    print!("{text}");
-    good
+    let json = serde_json::to_string(&crate::doctor::examine(path)).unwrap_or_default();
+    CString::new(json).unwrap_or_default().into_raw()
 }
 
 /// # Safety
-/// `s` must come from `vm_view` and must not be used again.
+/// `s` must come from `vm_view` or `vm_doctor` and must not be used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vm_free(s: *mut c_char) {
     // SAFETY: promised by the caller.
@@ -109,5 +108,17 @@ pub unsafe extern "C" fn vm_set_output(m: *const Mixer, app: *const c_char, uid:
     // SAFETY: promised by the caller.
     if let (m, Some(app), uid) = unsafe { (&*m, text(app), text(uid)) } {
         m.set_output(app, uid);
+    }
+}
+
+/// Forgets what the user chose for this app.
+///
+/// # Safety
+/// `m` must come from `vm_start` and `app` must be a valid C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vm_reset(m: *const Mixer, app: *const c_char) {
+    // SAFETY: promised by the caller.
+    if let (m, Some(app)) = unsafe { (&*m, text(app)) } {
+        m.reset(app);
     }
 }

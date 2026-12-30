@@ -1,7 +1,8 @@
 //! `volumutt doctor`: looks for the usual reasons why sound doesn't do what you expect. Only reads, and plays nothing.
 
-use std::fmt::Write;
 use std::path::Path;
+
+use serde::Serialize;
 
 use crate::{apps, hal, mixer};
 
@@ -19,12 +20,20 @@ const RIVALS: [&str; 9] = [
 ];
 const PLUGINS: &str = "/Library/Audio/Plug-Ins/HAL";
 
-/// The report, and whether everything looks fine.
-pub fn report(settings: &Path) -> (String, bool) {
-    let (mut out, mut good) = (String::new(), true);
+#[derive(Debug, Serialize)]
+pub struct Finding {
+    /// `false` when the user should take a look.
+    pub ok: bool,
+    pub text: String,
+}
+
+pub fn examine(settings: &Path) -> Vec<Finding> {
+    let mut found = Vec::new();
     let mut line = |ok: bool, text: &str| {
-        good &= ok;
-        let _ = writeln!(out, "{} {text}", if ok { "ok  " } else { "LOOK" });
+        found.push(Finding {
+            ok,
+            text: text.to_string(),
+        });
     };
 
     match mixer::heard_before(settings) {
@@ -96,5 +105,5 @@ pub fn report(settings: &Path) -> (String, bool) {
             format!("Audio drivers installed: {}", plugins.join(", "))
         },
     );
-    (out, good)
+    found
 }

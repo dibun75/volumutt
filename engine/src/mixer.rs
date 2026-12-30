@@ -186,7 +186,9 @@ pub struct Mixer {
 struct AppView<'a> {
     id: &'a str,
     name: &'a str,
+    /// Empty while the app is not running.
     path: &'a str,
+    running: bool,
     playing: bool,
     volume: f32,
     muted: bool,
@@ -266,10 +268,22 @@ impl Mixer {
         }
     }
 
+    /// Back to full volume on the default output, and forgets the app.
+    pub fn reset(&self, app: &str) {
+        let mut s = self.inner.state.lock().unwrap();
+        s.settings.apps.remove(app);
+        s.changed = Some(Instant::now());
+        s.sync(app, &self.inner);
+    }
+
     /// The whole interface as JSON.
     pub fn view(&self) -> String {
         let s = self.inner.state.lock().unwrap();
         let plain = Choice::default();
+        let missing = |c: &Choice| {
+            let there = |o: &Output| s.outputs.iter().any(|x| x.uid == o.uid);
+            c.output.as_ref().is_some_and(|o| !there(o))
+        };
         let mut apps: Vec<AppView> = s
             .rows
             .iter()
@@ -280,18 +294,35 @@ impl Mixer {
                     id,
                     name: &r.owner.name,
                     path: &r.owner.path,
+                    running: true,
                     playing: r.playing,
                     volume: c.volume,
                     muted: c.muted,
                     output: c.output.as_ref(),
-                    output_missing: c
-                        .output
-                        .as_ref()
-                        .is_some_and(|o| !s.outputs.iter().any(|x| x.uid == o.uid)),
+                    output_missing: missing(c),
                     level: level * c.gain(),
                 }
             })
             .collect();
+        // Apps with saved choices that aren't running now.
+        apps.extend(
+            s.settings
+                .apps
+                .iter()
+                .filter(|(id, c)| !c.is_plain() && !s.rows.contains_key(*id))
+                .map(|(id, c)| AppView {
+                    id,
+                    name: if c.name.is_empty() { id } else { &c.name },
+                    path: "",
+                    running: false,
+                    playing: false,
+                    volume: c.volume,
+                    muted: c.muted,
+                    output: c.output.as_ref(),
+                    output_missing: missing(c),
+                    level: 0.0,
+                }),
+        );
         apps.sort_by_key(|a| a.name.to_lowercase());
         serde_json::to_string(&View {
             apps,
