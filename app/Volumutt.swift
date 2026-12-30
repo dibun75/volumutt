@@ -11,6 +11,7 @@ struct Output: Decodable, Equatable, Identifiable {
     var hidden: Bool? = false
     var volume: Float? = nil
     var max: Float? = nil
+    var eq: Bands? = nil
     var id: String { uid }
 }
 
@@ -26,6 +27,7 @@ struct AppRow: Decodable, Equatable, Identifiable {
     /// Right end of the slider.
     var top: Float { boost == true ? 2 : 1 }
     var balance: Float? = 0
+    var eq: Bands? = nil
     var pinned: Bool? = false
     var ignored: Bool? = false
     let output: Output?
@@ -215,6 +217,9 @@ final class Mixer: ObservableObject {
         return true
     }
 
+    func setBands(app: String, _ b: Bands) { command("app_eq", ["app": app, "eq": b.json]) }
+    func setBands(output: String, _ b: Bands) { command("output_eq", ["uid": output, "eq": b.json]) }
+
     func toggleMic() { command("mute_mic") }
 
     func useScene(_ name: String) { command("use_scene", ["name": name]) }
@@ -283,6 +288,7 @@ struct AppRowView: View {
     let app: AppRow
     @ObservedObject var mixer: Mixer
     @State private var showsMore = false
+    @State private var showsEq = false
 
     private var outputLabel: String {
         guard let o = app.output else { return "Default output" }
@@ -329,6 +335,7 @@ struct AppRowView: View {
                         .frame(width: 36, alignment: .trailing)
                 }
                 LevelMeter(level: app.level)
+                if showsEq { BandsView(bands: app.eq ?? Bands()) { mixer.setBands(app: app.id, $0) } }
                 if showsMore || (app.balance ?? 0) != 0 { BalanceSlider(app: app, mixer: mixer) }
                 if let o = app.output, app.outputMissing {
                     Text("\(o.name) not connected. Using \(standIn) until it returns.")
@@ -343,6 +350,7 @@ struct AppRowView: View {
     private var moreMenu: some View {
         Menu {
             Toggle("Show balance", isOn: $showsMore)
+            Toggle("Show equaliser", isOn: $showsEq)
             Toggle("Allow up to 200%", isOn: Binding(
                 get: { app.boost == true }, set: { mixer.command("boost", ["app": app.id, "on": $0]) }))
             Toggle("Pin to the top", isOn: Binding(
@@ -647,6 +655,7 @@ struct OutputsPage: View {
     @ObservedObject var mixer: Mixer
     @State private var renaming: Output?
     @State private var name = ""
+    @State private var eqOpen: Set<String> = []
 
     var body: some View {
         let view = mixer.view
@@ -673,6 +682,9 @@ struct OutputsPage: View {
                                     get: { o.max != nil },
                                     set: { limit(o, $0 ? Swift.max(o.volume ?? 1, 0.1) : nil) }))
                             }
+                            Toggle("Show equaliser", isOn: Binding(
+                                get: { eqOpen.contains(o.uid) },
+                                set: { if $0 { eqOpen.insert(o.uid) } else { eqOpen.remove(o.uid) } }))
                             Toggle("Hide from menus", isOn: Binding(
                                 get: { o.hidden == true },
                                 set: { mixer.command("hide_output", ["uid": o.uid, "on": $0]) }))
@@ -683,6 +695,9 @@ struct OutputsPage: View {
                         .accessibilityLabel("More for \(o.name)")
                     }
                     if let s = o.systemName, s != o.name { Text(s).font(.caption).foregroundStyle(.secondary) }
+                    if eqOpen.contains(o.uid) {
+                        BandsView(bands: o.eq ?? Bands()) { mixer.setBands(output: o.uid, $0) }
+                    }
                     if let m = o.max {
                         HStack {
                             Text("Never above").font(.caption)

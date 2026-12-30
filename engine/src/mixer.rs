@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apps::{self, Owner};
 use crate::engine::{self, App, Engine, Hearing, Report, RouteShared, RouteSpec};
+use crate::eq::{Bands, Filter};
 use crate::hal::Listener;
 use crate::{dsp, hal};
 
@@ -65,6 +66,7 @@ pub struct Choice {
     pub muted: bool,
     /// -1 is only left, 1 only right.
     pub balance: f32,
+    pub eq: Bands,
     /// `None` follows the Mac's default output.
     pub output: Option<Output>,
     /// Bundle ids this app was seen playing from.
@@ -83,6 +85,7 @@ impl Default for Choice {
             boost: false,
             muted: false,
             balance: 0.0,
+            eq: Bands::default(),
             output: None,
             bundles: BTreeSet::new(),
             pinned: false,
@@ -126,7 +129,11 @@ impl Choice {
 
     /// Nothing changed, so macOS can play the app by itself.
     fn is_plain(&self) -> bool {
-        self.volume == 1.0 && !self.muted && self.balance == 0.0 && self.output.is_none()
+        self.volume == 1.0
+            && !self.muted
+            && self.balance == 0.0
+            && !self.eq.is_active()
+            && self.output.is_none()
     }
 
     /// Nothing worth saving.
@@ -186,6 +193,14 @@ pub enum Command {
     Boost {
         app: String,
         on: bool,
+    },
+    AppEq {
+        app: String,
+        eq: Bands,
+    },
+    OutputEq {
+        uid: String,
+        eq: Bands,
     },
     Pin {
         app: String,
@@ -272,6 +287,8 @@ struct DeviceChoice {
     hidden: bool,
     /// The device's own volume is turned down whenever it goes above this.
     max: Option<f32>,
+    /// For every app that plays here.
+    eq: Bands,
 }
 
 /// Silences every microphone, because apps don't all use the Mac's default one.
@@ -370,9 +387,11 @@ impl Settings {
         for c in s.apps.values_mut().chain(scenes) {
             c.set_volume(c.volume);
             c.balance = balance(c.balance);
+            c.eq = c.eq.clamped();
         }
         for d in s.devices.values_mut() {
             d.max = d.max.map(dsp::clamp);
+            d.eq = d.eq.clamped();
         }
         s.duck.level = dsp::clamp(s.duck.level);
         s
@@ -425,6 +444,8 @@ struct Slot {
     fallback: Vec<String>,
     hush: Vec<String>,
     plain_since: Option<Instant>,
+    /// The filters last handed over.
+    filters: Vec<Filter>,
 }
 
 #[derive(Default)]
@@ -469,6 +490,7 @@ struct OutputView<'a> {
     /// Its own volume. Outputs without one can't be limited.
     volume: Option<f32>,
     max: Option<f32>,
+    eq: Bands,
 }
 
 #[derive(Serialize)]
@@ -483,6 +505,7 @@ struct AppView<'a> {
     boost: bool,
     muted: bool,
     balance: f32,
+    eq: Bands,
     pinned: bool,
     ignored: bool,
     output: Option<OutputView<'a>>,
@@ -600,6 +623,8 @@ impl Mixer {
                 c.boost = on;
                 c.set_volume(c.volume);
             }
+            Command::AppEq { app, eq } => s.choice(&app).eq = eq.clamped(),
+            Command::OutputEq { uid, eq } => s.device(&uid).eq = eq.clamped(),
             Command::Pin { app, on } => s.choice(&app).pinned = on,
             Command::Ignore { app, on } => s.choice(&app).ignored = on,
             Command::ResetApp { app } => {
@@ -663,6 +688,7 @@ impl Mixer {
                     boost: c.boost,
                     muted: c.muted,
                     balance: c.balance,
+                    eq: c.eq,
                     pinned: c.pinned,
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
@@ -688,6 +714,7 @@ impl Mixer {
                     boost: c.boost,
                     muted: c.muted,
                     balance: c.balance,
+                    eq: c.eq,
                     pinned: c.pinned,
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
@@ -900,6 +927,16 @@ impl Inner {
 }
 
 impl State {
+    /// All filters between this app and its output, or none when nothing would change.
+    fn filters(&self, c: &Choice) -> Vec<Filter> {
+        let d = self.settings.devices.get(self.plays_on(c));
+        let app = Some(&c.eq).into_iter();
+        app.chain(d.map(|d| &d.eq))
+            .filter(|b| b.is_active())
+            .flat_map(Bands::filters)
+            .collect()
+    }
+
     /// The uid of the output this app uses, or would use.
     fn plays_on(&self, c: &Choice) -> &str {
         let order = self.fallback();
@@ -966,6 +1003,7 @@ impl State {
             hidden: d.is_some_and(|d| d.hidden),
             volume: self.volumes.get(&o.uid).copied(),
             max: d.and_then(|d| d.max),
+            eq: d.map(|d| d.eq).unwrap_or_default(),
         }
     }
 
@@ -996,7 +1034,8 @@ impl State {
         let duck = self.calls.gain(self.settings.duck, id);
         let boost = self.may_boost(&choice);
         let gain = choice.gain().min(if boost { dsp::MAX_BOOST } else { 1.0 }) * duck;
-        let plain = choice.is_plain() && duck >= 1.0;
+        let filters = self.filters(&choice);
+        let plain = choice.is_plain() && duck >= 1.0 && filters.is_empty();
         let playing = self.rows.get(id).is_some_and(|r| r.playing);
         let slot = self.slots.get_mut(id);
         let let_go = match slot {
@@ -1037,12 +1076,17 @@ impl State {
                 fallback: fallback.clone(),
                 hush: hush.clone(),
                 plain_since: None,
+                filters: Vec::new(),
             }
         });
         if fresh {
             self.next_id += 1;
         }
         slot.shared.set_balance(choice.balance);
+        if slot.filters != filters {
+            slot.shared.eq.set(&filters);
+            slot.filters = filters;
+        }
         slot.shared.set_boost(boost);
         if fresh
             || slot.need != need
@@ -1258,6 +1302,38 @@ mod tests {
             ..Choice::default()
         };
         assert!(ready.is_plain() && !ready.is_untouched());
+    }
+
+    #[test]
+    fn an_outputs_equaliser_reaches_the_apps_that_play_there() {
+        let mut bands = Bands {
+            on: true,
+            ..Bands::default()
+        };
+        bands.db[0] = 90.0;
+        let bands = bands.clamped();
+        assert_eq!(bands.db[0], 12.0);
+        let mut s = State {
+            default_uid: "a".into(),
+            outputs: vec![Output {
+                uid: "b".into(),
+                name: String::new(),
+            }],
+            ..State::default()
+        };
+        s.device("a").eq = bands;
+        let here = Choice::default();
+        let there = Choice {
+            output: Some(s.outputs[0].clone()),
+            ..Choice::default()
+        };
+        assert_eq!((s.filters(&here).len(), s.filters(&there).len()), (10, 0));
+        // An app's own bands come on top, and flat ones count as nothing.
+        let both = Choice { eq: bands, ..here };
+        assert_eq!(s.filters(&both).len(), 20);
+        assert!(!both.is_plain());
+        s.device("a").eq.on = false;
+        assert!(s.filters(&Choice::default()).is_empty());
     }
 
     #[test]

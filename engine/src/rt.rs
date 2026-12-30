@@ -2,7 +2,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering::*, fence};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::*, fence};
 
 thread_local!(static ON_AUDIO_THREAD: Cell<bool> = const { Cell::new(false) });
 static RT_ALLOCS: AtomicU64 = AtomicU64::new(0);
@@ -83,5 +83,76 @@ impl Snapshot {
             }
             std::hint::spin_loop();
         }
+    }
+}
+
+/// A small table of numbers written by one thread. The audio thread picks up a new version when one is complete, and never
+/// waits for it.
+pub struct Table<const N: usize> {
+    /// Odd while the table is being written.
+    seq: AtomicU32,
+    words: [AtomicU32; N],
+}
+
+impl<const N: usize> Default for Table<N> {
+    fn default() -> Self {
+        Self {
+            seq: AtomicU32::new(0),
+            words: [const { AtomicU32::new(0) }; N],
+        }
+    }
+}
+
+impl<const N: usize> Table<N> {
+    /// Call from one thread at a time.
+    pub fn store(&self, v: &[f32; N]) {
+        let s = self.seq.load(Relaxed);
+        self.seq.store(s.wrapping_add(1), Relaxed);
+        fence(Release);
+        for (w, v) in self.words.iter().zip(v) {
+            w.store(v.to_bits(), Relaxed);
+        }
+        self.seq.store(s.wrapping_add(2), Release);
+    }
+
+    /// Copies the table to `into` if there is a complete version other than `seen`. If one is just being written, the next
+    /// call gets it.
+    pub fn load_new(&self, seen: &mut u32, into: &mut [f32; N]) -> bool {
+        let s = self.seq.load(Acquire);
+        if s == *seen || s % 2 == 1 {
+            return false;
+        }
+        let mut new = [0.0; N];
+        for (n, w) in new.iter_mut().zip(&self.words) {
+            *n = f32::from_bits(w.load(Relaxed));
+        }
+        fence(Acquire);
+        if self.seq.load(Relaxed) != s {
+            return false;
+        }
+        *into = new;
+        *seen = s;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_is_only_ever_read_whole() {
+        let t = std::sync::Arc::new(Table::<64>::default());
+        let w = t.clone();
+        let writer = std::thread::spawn(move || (1..20_000).for_each(|i| w.store(&[i as f32; 64])));
+        let (mut seen, mut v, mut last) = (0, [0.0; 64], 0.0);
+        while last < 19_999.0 {
+            if t.load_new(&mut seen, &mut v) {
+                assert!(v.iter().all(|x| *x == v[0]) && v[0] > last);
+                last = v[0];
+            }
+        }
+        writer.join().unwrap();
+        assert!(!t.load_new(&mut seen, &mut v));
     }
 }

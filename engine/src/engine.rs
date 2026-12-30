@@ -9,6 +9,7 @@ use objc2_core_audio::*;
 
 use crate::apps;
 use crate::dsp::{self, Chain, Sound};
+use crate::eq;
 use crate::hal::{self, Aggregate, Device, Id, IoProc, IoStats, Listener, Process, Tap};
 use crate::rt::Snapshot;
 use crate::tone::Checker;
@@ -78,6 +79,7 @@ pub struct RouteShared {
     volume: AtomicU32,
     balance: AtomicU32,
     boost: AtomicBool,
+    pub eq: eq::Shared,
     /// Loudest input sample since the last [`take_peak`](Self::take_peak).
     peak: AtomicU32,
     /// Frames of input that held any sound since the last start.
@@ -556,7 +558,7 @@ impl Route {
                 io.outputs().for_each(|o| o.data.fill(0.0));
                 return;
             }
-            chain.render(shared.sound(), input, ch, io.outputs(), total);
+            chain.render(shared.sound(), &shared.eq, input, ch, io.outputs(), total);
             if let Some(c) = &mut checker
                 && let Some(o) = io.outputs().next()
             {

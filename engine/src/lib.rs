@@ -2,6 +2,7 @@ pub mod apps;
 pub mod doctor;
 pub mod dsp;
 pub mod engine;
+pub mod eq;
 pub mod ffi;
 pub mod hal;
 pub mod mixer;

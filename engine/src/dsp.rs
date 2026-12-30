@@ -1,5 +1,7 @@
 //! Volume and channel mapping. Pure code, safe to call on the audio thread.
 
+use crate::eq::{self, Eq};
+
 /// One output buffer: `channels` interleaved channels.
 pub struct OutBuf<'a> {
     pub channels: usize,
@@ -126,6 +128,7 @@ const MAX_FRAMES: usize = 16_384;
 /// Everything that happens to an app's sound between the tap and the output. Starts silent.
 pub struct Chain {
     gain: [Ramp; 2],
+    eq: Eq,
     limiter: Limiter,
     /// Finished stereo frames, waiting to be spread over the output's channels.
     done: Vec<[f32; 2]>,
@@ -135,6 +138,7 @@ impl Chain {
     pub fn new(rate: f64) -> Self {
         Self {
             gain: [(); 2].map(|()| Ramp::new(0.0, rate, 20.0)),
+            eq: Eq::new(rate),
             limiter: Limiter::new(rate),
             done: vec![[0.0; 2]; MAX_FRAMES],
         }
@@ -145,6 +149,7 @@ impl Chain {
     pub fn render<'a>(
         &mut self,
         mut sound: Sound,
+        eq: &eq::Shared,
         input: &[f32],
         in_ch: usize,
         outs: impl Iterator<Item = OutBuf<'a>>,
@@ -160,9 +165,14 @@ impl Chain {
         for (frame, out) in input.chunks_exact(in_ch).zip(&mut self.done) {
             let l = frame[0];
             let r = if in_ch > 1 { frame[1] } else { l };
+            *out = [l, r];
+        }
+        let shaped = self.eq.run(eq, &mut self.done[..frames]);
+        for out in &mut self.done[..frames] {
+            let [l, r] = *out;
             let (a, b) = (self.gain[0].next(sides[0]), self.gain[1].next(sides[1]));
             // Also while a boost that was just switched off is still fading.
-            let on = sound.boost || a > 1.0 || b > 1.0;
+            let on = shaped || sound.boost || a > 1.0 || b > 1.0;
             *out = self.limiter.run([l * a, r * b], on);
         }
         let done = &self.done[..frames];
@@ -200,12 +210,23 @@ mod tests {
     }
 
     fn run(g: &mut Chain, s: Sound, input: &[f32], in_ch: usize, out_ch: usize) -> Vec<f32> {
+        run_eq(g, s, &eq::Shared::default(), input, in_ch, out_ch)
+    }
+
+    fn run_eq(
+        g: &mut Chain,
+        s: Sound,
+        eq: &eq::Shared,
+        input: &[f32],
+        in_ch: usize,
+        out_ch: usize,
+    ) -> Vec<f32> {
         let mut v = vec![9.0; input.len() / in_ch * out_ch];
         let out = OutBuf {
             channels: out_ch,
             data: &mut v,
         };
-        g.render(s, input, in_ch, [out].into_iter(), out_ch);
+        g.render(s, eq, input, in_ch, [out].into_iter(), out_ch);
         v
     }
 
@@ -254,7 +275,14 @@ mod tests {
             channels: 1,
             data: b,
         });
-        full().render(loud(1.0), &[0.5, -0.25], 2, outs.into_iter(), 2);
+        full().render(
+            loud(1.0),
+            &eq::Shared::default(),
+            &[0.5, -0.25],
+            2,
+            outs.into_iter(),
+            2,
+        );
         assert_eq!((l, r), ([0.5], [-0.25]));
     }
 
@@ -265,7 +293,14 @@ mod tests {
             channels: 2,
             data: &mut v,
         };
-        Chain::new(48_000.0).render(loud(1.0), &[], 2, [out].into_iter(), 2);
+        Chain::new(48_000.0).render(
+            loud(1.0),
+            &eq::Shared::default(),
+            &[],
+            2,
+            [out].into_iter(),
+            2,
+        );
         assert_eq!(v, [0.0; 4]);
     }
 
@@ -365,11 +400,56 @@ mod tests {
         assert!(step <= most, "{step} > {most}");
     }
 
+    /// Ten bands that go up and down by `db`.
+    fn curve(db: f32) -> Vec<eq::Filter> {
+        (0..10)
+            .map(|i| eq::Filter {
+                kind: eq::Kind::Peak,
+                freq: 31.25 * 2f32.powi(i),
+                db: if i % 2 == 0 { db } else { -db },
+                q: 1.41,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_equaliser_never_clicks_or_leaves_full_scale() {
+        for f in [60.0, 100.0, 1000.0] {
+            let (mut g, input) = (full(), tone(f));
+            let shared = eq::Shared::default();
+            let mut all = Vec::new();
+            for (db, boost) in [
+                (0.0, 1.0),
+                (12.0, 1.0),
+                (-12.0, 1.0),
+                (12.0, 2.0),
+                (3.0, 1.0),
+                (0.0, 1.0),
+            ] {
+                shared.set(&curve(db));
+                for block in input.chunks(1024) {
+                    let out = run_eq(&mut g, boosted(boost), &shared, block, 2, 2);
+                    all.extend(out.chunks(2).map(|c| c[0]));
+                }
+            }
+            assert!(all.iter().all(|s| s.abs() <= 1.0));
+            // A click is a jump in how steep the curve is. A clean tone at full scale bends by at most w squared.
+            let w = std::f32::consts::TAU * f / 48_000.0;
+            let bend = all
+                .windows(3)
+                .map(|v| (v[2] - 2.0 * v[1] + v[0]).abs())
+                .fold(0.0, f32::max);
+            assert!(bend < 0.002 + 1.1 * w * w, "{f} Hz: {bend}");
+        }
+    }
+
     #[test]
     fn does_not_allocate() {
         let mut g = Chain::new(48_000.0);
         let input = [0.1; 1024];
         let mut out = [0.0; 1024];
+        let shared = eq::Shared::default();
+        shared.set(&curve(6.0));
         let before = crate::rt::allocs();
         crate::rt::guard(|| {
             for i in 0..100 {
@@ -378,7 +458,7 @@ mod tests {
                     data: &mut out,
                 };
                 let s = if i % 2 == 0 { loud(0.5) } else { boosted(2.0) };
-                g.render(s, &input, 2, [o].into_iter(), 2);
+                g.render(s, &shared, &input, 2, [o].into_iter(), 2);
             }
         });
         assert_eq!(crate::rt::allocs(), before);
