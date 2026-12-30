@@ -143,6 +143,30 @@ final class Mixer: ObservableObject {
         return vm_command(e, json)
     }
 
+    /// The app in front, if it has made sound. The view is fresh even while nothing is on screen.
+    private func front() -> AppRow? {
+        guard let f = NSWorkspace.shared.frontmostApplication else { return nil }
+        refresh()
+        return view.running.first { $0.id == f.bundleIdentifier || $0.path == f.bundleURL?.path }
+    }
+
+    func perform(_ a: Action) {
+        if a == .panel { return Panel.open() }
+        guard let app = front() else { return NSSound.beep() }
+        switch a {
+        case .louder: nudge(app.id, 0.05)
+        case .quieter: nudge(app.id, -0.05)
+        case .mute: toggleMute(app)
+        case .panel: break
+        }
+    }
+
+    /// Moves a volume by a small step from where it is now.
+    func nudge(_ id: String, _ by: Float) {
+        guard let app = view.apps.first(where: { $0.id == id }) else { return }
+        setVolume(app, min(max(app.volume + by, 0), 1))
+    }
+
     static func examine() -> [Finding] { take(vm_doctor(settings)) ?? [] }
 
     func setOutput(_ app: AppRow, _ uid: String?) {
@@ -235,6 +259,7 @@ struct AppRowView: View {
                     Slider(value: Binding(get: { app.volume }, set: { mixer.setVolume(app, $0) }), in: 0...1)
                         .controlSize(.small)
                         .opacity(app.muted ? 0.4 : 1)
+                        .modifier(ScrollSteps { mixer.nudge(app.id, $0) })
                         .accessibilityLabel("Volume of \(app.name)")
                     Text("\(Int((app.volume * 100).rounded()))%")
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -321,10 +346,37 @@ struct Nothing: View {
     }
 }
 
+/// The menu bar icon. Always there, so it also keeps the way to open the window for code outside the interface.
+struct MenuBarIcon: View {
+    @MainActor static var openMain: () -> Void = {}
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Image(nsImage: Icons.menuBar).accessibilityLabel("Volumutt")
+            .onAppear {
+                Self.openMain = {
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+    }
+}
+
 /// The panel under the menu bar icon.
 struct Panel: View {
+    /// Clicks our menu bar icon, or opens the window when the icon is hidden or can't be found.
+    @MainActor static func open() {
+        func button(_ v: NSView?) -> NSStatusBarButton? {
+            (v as? NSStatusBarButton) ?? v?.subviews.lazy.compactMap(button).first
+        }
+        if let b = NSApp.windows.lazy.compactMap({ button($0.contentView?.superview ?? $0.contentView) }).first {
+            b.performClick(nil)
+        } else {
+            MenuBarIcon.openMain()
+        }
+    }
+
     @ObservedObject var mixer: Mixer
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -338,10 +390,7 @@ struct Panel: View {
             }
             Divider()
             HStack {
-                Button("Open Volumutt") {
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
-                }
+                Button("Open Volumutt") { MenuBarIcon.openMain() }
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }
@@ -580,6 +629,7 @@ struct SettingsPage: View {
     var body: some View {
         LoginToggle()
         DuckSetting(mixer: mixer)
+        ShortcutSettings()
         Button("Reset all apps…") { asking = true }
             .confirmationDialog("Put every app back to full volume on the default output?", isPresented: $asking) {
                 Button("Reset all apps", role: .destructive) { mixer.view.apps.forEach(mixer.reset) }
@@ -634,6 +684,10 @@ struct WindowWatcher: NSViewRepresentable {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static let mixer = Mixer()
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Shortcuts.shared.start { Self.mixer.perform($0) }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         Self.mixer.stop()
     }
@@ -646,7 +700,7 @@ struct VolumuttApp: App {
         MenuBarExtra {
             Panel(mixer: AppDelegate.mixer)
         } label: {
-            Image(nsImage: Icons.menuBar).accessibilityLabel("Volumutt")
+            MenuBarIcon()
         }
         .menuBarExtraStyle(.window)
 
