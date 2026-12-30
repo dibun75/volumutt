@@ -12,29 +12,8 @@ final class AutoPause: ObservableObject {
     /// Players that macOS doesn't let us control.
     @Published private(set) var refused: Set<String> = []
     private var timer: Timer?
-    private var plan = Plan()
+    private var plan = PausePlan()
     private var look: () -> MixerView = { MixerView() }
-
-    /// Decides what to do, apart from doing it.
-    struct Plan {
-        private var inCall = false
-        /// Players we paused, and so may start again.
-        private(set) var paused: Set<String> = []
-
-        enum Step: Equatable { case pause(String), play(String) }
-
-        mutating func update(inCall now: Bool, playing: Set<String>) -> [Step] {
-            defer { inCall = now }
-            if now, !inCall { return playing.sorted().map(Step.pause) }
-            if !now, inCall {
-                defer { paused = [] }
-                return paused.sorted().map(Step.play)
-            }
-            return []
-        }
-
-        mutating func didPause(_ id: String) { paused.insert(id) }
-    }
 
     func start(_ look: @escaping () -> MixerView) {
         self.look = look
@@ -44,7 +23,7 @@ final class AutoPause: ObservableObject {
     func turn(_ on: Bool) {
         self.on = on
         UserDefaults.standard.set(on, forKey: "pauseMusic")
-        plan = Plan()
+        plan = PausePlan()
         refused = []
         schedule()
     }

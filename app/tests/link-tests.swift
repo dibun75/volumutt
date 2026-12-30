@@ -1,8 +1,8 @@
 // Run with scripts/check-app.sh
 import Foundation
 
-@main enum LinkTests {
-    static func main() {
+enum LinkTests {
+    static func run() {
         func link(_ s: String) -> Link? { URL(string: s).flatMap(Link.init) }
         precondition(link("volumutt://volume?app=Music&to=40") == .volume(app: "Music", to: 0.4))
         precondition(link("volumutt://volume?app=Google%20Chrome&to=100") == .volume(app: "Google Chrome", to: 1))
