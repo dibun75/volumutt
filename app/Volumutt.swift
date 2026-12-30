@@ -183,7 +183,11 @@ struct AppRowView: View {
 
     private var outputLabel: String {
         guard let o = app.output else { return "Default output" }
-        return app.outputMissing ? "\(o.name) (not connected)" : o.name
+        return app.outputMissing ? defaultName : o.name
+    }
+
+    private var defaultName: String {
+        mixer.view.outputs.first { $0.uid == mixer.view.defaultOutput }?.name ?? "Default output"
     }
 
     var body: some View {
@@ -215,6 +219,11 @@ struct AppRowView: View {
                         .frame(width: 36, alignment: .trailing)
                 }
                 LevelMeter(level: app.level)
+                if let o = app.output, app.outputMissing {
+                    Text("\(o.name) not connected. Using \(defaultName) until it returns.")
+                        .font(.caption).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.vertical, 6)
