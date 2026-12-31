@@ -56,6 +56,7 @@ h1 { font: 800 76px/1 var(--round); letter-spacing: -.02em; margin: 0 0 20px; }
 
 h2 { font: 800 36px/1.15 var(--round); letter-spacing: -.01em; margin: 0 0 20px; }
 section { padding: 72px 0 0; }
+.demo video { width: 100%; height: auto; border-radius: 12px; display: block; background: #0c5a58; margin-bottom: 16px; }
 .shot { display: grid; grid-template-columns: 5fr 7fr; gap: 48px; align-items: center; }
 .shot img { width: 100%; height: auto; border-radius: 12px; display: block; }
 .jobs { display: grid; grid-template-columns: 1fr 1fr; gap: 28px 56px; margin: 0; }
@@ -118,6 +119,11 @@ footer nav { display: flex; flex-wrap: wrap; gap: 8px 28px; }
 </header>
 
 <main class="wrap">
+<section class="demo" id="demo">
+<h2>See it in 20 seconds</h2>
+<video id="film" src="images/demo.mp4" poster="images/demo-poster.jpg" width="1280" height="720" controls muted playsinline preload="metadata" aria-describedby="film-text"></video>
+<p id="film-text">The video has no sound. Safari goes from 80 to 15 percent while Music stays at 60. Then Music moves to the monitor, is muted and comes back.</p>
+</section>
 <section class="shot">
 <div>
 <h2>One row for each app</h2>
@@ -197,6 +203,15 @@ function draw() {
 for (const e of ears) { at(e[0]).hidden = false; at(e[0]).addEventListener('input', draw); }
 at('hint').hidden = false;
 draw();
+
+// Plays once when it comes into view, unless the visitor prefers less motion.
+const film = at('film');
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const seen = new IntersectionObserver(([e]) => {
+    if (e.isIntersecting) { seen.disconnect(); film.play().catch(() => {}); }
+  }, { threshold: .6 });
+  seen.observe(film);
+}
 
 const copy = at('copy');
 if (navigator.clipboard) copy.hidden = false;

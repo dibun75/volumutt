@@ -7,6 +7,7 @@
 <a href="CHANGELOG.md">Changelog</a> &nbsp;
 <a href="https://github.com/dibun75/volumutt/issues">Report a problem</a>
 </p>
+<p align="center"><a href="https://dibun75.github.io/volumutt/#demo"><img src="docs/images/demo.gif" width="720" alt="A 20-second demo: Safari is turned down while Music stays the same, then Music moves to the monitor, is muted and comes back"></a></p>
 
 Your Mac has one volume for everything. Volumutt gives each app its own: turn down the browser, mute a noisy app, or send
 music to the speakers and a call to your headset.
