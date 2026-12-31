@@ -213,3 +213,12 @@ Still open, and needed before a release:
 - Tests 1, 2, 3 and 5 again on the final version. The engine has changed a lot since the one tested here.
 - In test 4, whether music in a Meet call also has gaps without Volumutt.
 - The AirPods stall of 2026-12-30: the fix is in, but has not met a real stall.
+
+## Repeats on the release version
+
+Audio path from commit 4604e0d, on the Mac mini.
+
+- **2026-12-31, test 5, kill:** ran 20 rounds. Arunav reported that it works fine.
+- **2026-12-31, test 2, AirPods:** ran 10 rounds. Arunav reported that it works fine. The system's Bluetooth log shows the
+  disconnects.
+- Tests 1 and 3 on this version, and tests 3 and 4 on the MacBook Pro: not run yet.
