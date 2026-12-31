@@ -3,13 +3,14 @@
 Question: can a Rust engine built on Core Audio process taps change one app's volume, or move it to another output, reliably
 enough to build a product on? This file holds the plan, written before the code, and then every result, good or bad.
 
-**Status: engine built, short trials clean. No go or stop yet: tests 2 and 5 passed, test 3 passed on the Mac mini, test 4 is clean there except for one open comparison, both still have to be run on the MacBook Pro, test 1 still has to be run.**
+**Status: go (2026-12-31). Tests 1 to 5 passed on the Mac mini. Before a release, tests 3 and 4 still have to be run on the MacBook Pro, and the sound tests repeated on the final version. See Verdict at the end.**
 
 ## Rival check
 
 | Date | FineTune release | Last code push | Reports we track still open |
 |---|---|---|---|
 | 2026-12-29 (start) | v1.9.0, 2026-07-09 | 2026-07-09 | 8 of 8 (#491 #477 #429 #461 #465 #424 #185 #101) |
+| 2026-12-31 (end) | v1.9.0, 2026-07-09 | 2026-07-09 | 8 of 8, same list |
 
 To repeat: `gh api repos/ronitsingh10/FineTune/releases/latest --jq '.tag_name,.published_at'`
 
@@ -187,4 +188,28 @@ which probably blocked the recovery. We now release Bluetooth outputs as soon as
 worked and the stream started each time. The stall did not happen again, so the fix is not proven on a real one. macOS pauses
 the video when AirPods leave the ears.
 
-Test 6: not run yet.
+**2026-12-31, test 1, 8 hours, speakers and Shokz: passed.** Engine from commit 8287823, two test apps, 480 rows from 22:59 to
+06:59, none missing. Arunav used the Mac normally for part of it.
+
+| | Speakers (48 kHz) | Shokz, Bluetooth (44.1 kHz) | Limit |
+|---|---|---|---|
+| Clicks, dropouts, skipped cycles, overloads | 0 | 0 | 0 |
+| Delay range over the last 7 hours | 0.004 ms | 0.036 ms | 1 ms |
+
+Memory stayed between 5,825 and 5,953 KB over the last 7 hours and ended where it began (5,905 KB). CPU was about 3% of one core.
+No memory allocation on the audio thread and no rebuild after the start. The two clocks ran 3 to 6 ppm apart, which adds up to
+more than 0.1 s over the night, so the drift correction was really used. The numbers cover sound up to the point where macOS
+takes it, not the Bluetooth radio, and nobody listened to the Shokz overnight.
+To repeat: `scripts/test-soak.sh BuiltInSpeakerDevice <Bluetooth output UID> 480`
+
+Test 6: not run yet. It does not decide.
+
+## Verdict: go
+
+Tests 1 to 5 passed on the Mac mini, and FineTune has shipped nothing since the start: still v1.9.0, with all 8 reports open.
+
+Still open, and needed before a release:
+- Tests 3 (with the lid closed) and 4 on the MacBook Pro.
+- Tests 1, 2, 3 and 5 again on the final version. The engine has changed a lot since the one tested here.
+- In test 4, whether music in a Meet call also has gaps without Volumutt.
+- The AirPods stall of 2026-12-30: the fix is in, but has not met a real stall.

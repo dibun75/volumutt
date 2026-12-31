@@ -7,8 +7,9 @@ music to the speakers and a call to your headset.
 
 ![The Volumutt window with a volume slider and an output menu for each app](docs/images/window.png)
 
-> **In development.** There is no download yet, and the long reliability tests are still running. The plan and every result
-> so far, including the bad ones, are in [docs/feasibility.md](docs/feasibility.md).
+> **In development.** There is no download yet. The first sound tests passed on one Mac mini, including 8 hours without a
+> dropout. Tests on a MacBook are still to come. Every result, including the bad ones, is in
+> [docs/feasibility.md](docs/feasibility.md).
 
 ## What it does
 - Volume and mute for each app, from the menu bar or a window
