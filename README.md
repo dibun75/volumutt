@@ -54,7 +54,8 @@ Play something, click the dog in the menu bar and move a slider. macOS asks for 
 how Volumutt gets hold of an app's sound. Until you allow it, your apps play as usual.
 
 ## Privacy
-Sound never leaves your Mac. Volumutt makes no network connections, has no accounts or analytics, and records nothing.
+Sound never leaves your Mac. Volumutt makes no network connections, has no accounts or analytics, and
+records only when you press Record.
 
 ## If something sounds wrong
 Quit Volumutt, and normal Mac sound comes back. To see what might be in the way, open Check-up in the window or run:
@@ -64,7 +65,16 @@ build/Volumutt.app/Contents/MacOS/Volumutt doctor
 ```
 
 ## Remove it
-Quit Volumutt, delete the app, and delete `~/Library/Application Support/Volumutt`. It installs nothing else.
+1. In Settings, turn off "Open at login" if you turned it on. Quit Volumutt and move the app to the Trash.
+2. To remove its settings and permissions too, run:
+
+```
+rm -r ~/Library/Application\ Support/Volumutt
+defaults delete dev.volumutt.app
+tccutil reset All dev.volumutt.app
+```
+
+It installs nothing else: no driver, no background service.
 
 ## How it works
 A Rust engine captures each app you change with a Core Audio process tap, applies the volume and plays the result on the

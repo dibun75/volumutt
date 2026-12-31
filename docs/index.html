@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Volumutt: a volume slider for every Mac app</title>
+<meta name="description" content="Volumutt gives each app on your Mac its own volume and its own output. Free and open source.">
+<link rel="icon" href="images/logo.svg" type="image/svg+xml">
+<style>
+:root { color-scheme: light dark; --bg: #fffaf3; --text: #2b2118; --soft: #6b5b4c; --line: #e6d9c8; --card: #fff; --link: #9a4a0f; }
+@media (prefers-color-scheme: dark) { :root { --bg: #1c1713; --text: #f4ebe0; --soft: #bfae9c; --line: #3d332a; --card: #27201a; --link: #f3a764; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.6 -apple-system, system-ui, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 48px 20px 64px; }
+header { text-align: center; }
+h1 { font-size: 44px; line-height: 1.1; margin: 12px 0 4px; }
+h2 { font-size: 24px; margin: 48px 0 8px; }
+.tag { color: var(--soft); font-size: 20px; margin: 0 0 24px; }
+a { color: var(--link); }
+a:focus-visible { outline: 3px solid var(--link); outline-offset: 3px; }
+.button { display: inline-block; background: var(--text); color: var(--bg); padding: 12px 22px; border-radius: 10px; text-decoration: none; font-weight: 600; }
+.small { color: var(--soft); font-size: 15px; }
+img { max-width: 100%; height: auto; }
+pre { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; font-size: 14px; }
+li { margin: 6px 0; }
+footer { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+<header>
+<img src="images/logo.svg" width="150" height="150" alt="">
+<h1>Volumutt</h1>
+<p class="tag">Every app on its own leash.</p>
+<p>Your Mac has one volume for everything. Volumutt gives each app its own.</p>
+<p><a class="button" href="https://github.com/dibun75/volumutt/releases/latest">Download for Mac</a></p>
+<p class="small">Free. Apple silicon, macOS 14.2 or later.</p>
+<p><img src="images/window.png" alt="The Volumutt window with a volume slider and an output menu for each app"></p>
+</header>
+
+<h2>What it does</h2>
+<ul>
+<li>Turn down the browser without turning down your music.</li>
+<li>Send music to the speakers and a call to your headset. If the headset disconnects, the sound moves over and goes back when it returns.</li>
+<li>Lower other apps during a call, and mute every microphone with one switch.</li>
+<li>Give a monitor without a volume a slider of its own.</li>
+<li>Quit it, and your Mac sounds the way it did before.</li>
+</ul>
+
+<h2>What it can't do</h2>
+<ul>
+<li>Feed app sound into Zoom or OBS as a microphone. This is planned.</li>
+<li>Send one app to an AirPlay speaker.</li>
+<li>Tell browser tabs apart. A browser has one volume.</li>
+<li>Run on Intel Macs.</li>
+</ul>
+
+<h2>Install with Homebrew</h2>
+<pre><code>brew tap dibun75/volumutt https://github.com/dibun75/volumutt
+brew install --cask dibun75/volumutt/volumutt</code></pre>
+<p>Open Volumutt, play something and move a slider. macOS asks for permission to record audio, because that is how Volumutt gets hold of an app's sound.</p>
+
+<h2>Private by design</h2>
+<p>Sound never leaves your Mac. There are no accounts, no analytics and no network connections. Volumutt records only when you press Record.</p>
+
+<h2>Tested in the open</h2>
+<p>We ran two apps on two outputs for 8 hours without a click or a dropout. <a href="https://github.com/dibun75/volumutt/blob/main/docs/feasibility.md">Every result is public</a>, including the bad ones.</p>
+
+<footer class="small"><a href="https://github.com/dibun75/volumutt">Source code</a> · <a href="https://github.com/dibun75/volumutt/issues">Report a problem</a> · Apache-2.0</footer>
+</main>
+</body>
+</html>

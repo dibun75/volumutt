@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.0 (not released yet)
+First version, for Apple silicon Macs with macOS 14.2 or later.
+
+- Volume, mute and output for each app, from the menu bar or a window
+- Apps move to another output when theirs disconnects, and go back when it returns
+- Several outputs at once for one app
+- Lower other apps, or pause Music and Spotify, during calls
+- One switch that mutes every microphone
+- Balance, ten-band equaliser, loudness evening, and up to 200% with a limiter
+- A volume for monitors that have none, volume limits, and headphone corrections from a file
+- Scenes, keyboard shortcuts, Shortcuts actions and `volumutt://` links
+- Recording one app to a WAV file
+- Check-up, which looks for missing permissions and other audio apps in the way

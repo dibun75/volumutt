@@ -1,23 +1,27 @@
 #!/bin/sh
 # Builds the menu bar app: build/Volumutt.app. Signed for this Mac only ("ad hoc").
 # The fixed identifier lets the audio permission survive rebuilds.
+# scripts/package.sh sets APP (where to build) and SIGN (a Developer ID certificate) for a release.
 set -e
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=14.2
 cargo build --release --lib
-app="build/Volumutt.app"
+app="${APP:-build/Volumutt.app}"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' engine/Cargo.toml | head -1)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp app/Volumutt.icns app/menubar.svg "$app/Contents/Resources/"
 bin="$app/Contents/MacOS/Volumutt"
 # The compiler notes the Shortcuts actions, and Apple's tool turns the notes into the list that macOS reads.
-work="target/shortcuts"
+target="${CARGO_TARGET_DIR:-target}"
+work="$target/shortcuts"
 rm -rf "$work" && mkdir -p "$work"
 echo '["AppIntent", "AppEntity", "AppEnum", "AppShortcutsProvider"]' > "$work/protocols.json"
 swiftc -O -wmo -swift-version 5 -parse-as-library -target arm64-apple-macosx14.2 \
   -module-name Volumutt -emit-const-values-path "$work/Volumutt.swiftconstvalues" \
   -Xfrontend -const-gather-protocols-file -Xfrontend "$work/protocols.json" \
   -import-objc-header engine/include/volumutt.h app/*.swift \
-  target/release/libvolumutt_engine.a -framework CoreAudio -o "$bin.new"
+  "$target/release/libvolumutt_engine.a" -framework CoreAudio -o "$bin.new"
+if [ -n "$APP" ]; then strip -S "$bin.new"; fi # a release leaves out debug notes, which name folders on this Mac
 mv -f "$bin.new" "$bin" # a new file, so a copy that is still running is not disturbed
 printf '%s\n' "$PWD"/app/*.swift > "$work/sources"
 echo "$PWD/$work/Volumutt.swiftconstvalues" > "$work/values"
@@ -26,7 +30,7 @@ xcrun appintentsmetadataprocessor --output "$app/Contents/Resources" --module-na
   --xcode-version "$(xcodebuild -version | awk '/Build/ {print $3}')" --platform-family macOS \
   --deployment-target 14.2 --target-triple arm64-apple-macosx14.2 \
   --source-file-list "$work/sources" --swift-const-vals-list "$work/values" --force --quiet-warnings
-cat > "$app/Contents/Info.plist" <<'P'
+cat > "$app/Contents/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -36,7 +40,7 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>CFBundleIconFile</key><string>Volumutt</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.0.1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>14.2</string>
 <key>LSUIElement</key><true/>
 <key>CFBundleURLTypes</key><array><dict>
@@ -47,6 +51,11 @@ cat > "$app/Contents/Info.plist" <<'P'
 <key>NSAudioCaptureUsageDescription</key><string>Volumutt needs to hear each app to change its volume or send it to another speaker. Sound never leaves this Mac.</string>
 </dict></plist>
 P
-codesign --force --sign - --identifier dev.volumutt.app \
-  --requirements '=designated => identifier "dev.volumutt.app"' "$app"
+if [ -n "$SIGN" ]; then
+  codesign --force --options runtime --timestamp --entitlements app/Volumutt.entitlements \
+    --identifier dev.volumutt.app --sign "$SIGN" "$app"
+else
+  codesign --force --sign - --identifier dev.volumutt.app \
+    --requirements '=designated => identifier "dev.volumutt.app"' "$app"
+fi
 echo "built $app"
