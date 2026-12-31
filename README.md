@@ -1,6 +1,12 @@
-<p align="center"><img src="docs/images/logo.svg" width="160" alt="Volumutt logo: a dog whose ears are volume sliders"></p>
+<p align="center"><a href="https://dibun75.github.io/volumutt/"><img src="docs/images/logo.svg" width="160" alt="Volumutt logo: a dog whose ears are volume sliders"></a></p>
 <h1 align="center">Volumutt</h1>
 <p align="center">Every app on its own leash.</p>
+<p align="center">
+<a href="https://github.com/dibun75/volumutt/releases/latest"><b>Download the beta</b></a> &nbsp;
+<a href="https://dibun75.github.io/volumutt/">Website</a> &nbsp;
+<a href="CHANGELOG.md">Changelog</a> &nbsp;
+<a href="https://github.com/dibun75/volumutt/issues">Report a problem</a>
+</p>
 
 Your Mac has one volume for everything. Volumutt gives each app its own: turn down the browser, mute a noisy app, or send
 music to the speakers and a call to your headset.
@@ -26,42 +32,43 @@ how Volumutt gets hold of an app's sound. Until you allow it, your apps play as 
 
 ## What it does
 Tried by hand on one Mac mini:
-- One row for each app, with its own volume, mute and level meter, in the menu bar or a window
-- An output for each app. If it disconnects, the app moves to another output and goes back when it returns
-- Clean start: an app you turned down opens at that volume. This needs macOS 26 or later, and Safari can still be loud for a
-  moment
-- Lowers other apps during a call, if you turn it on. A call is any app that uses the microphone and plays sound. Other tabs
-  of the browser that has the call are not lowered
-- Mutes all microphones at once
+
+| | |
+|---|---|
+| **Volume for each app** | A slider, mute button and level meter for each app, in the menu bar or a window |
+| **Output for each app** | Music on the speakers, a call on your headset. If one disconnects, the app moves to another output and goes back when it returns |
+| **Clean start** | An app you turned down opens at that volume. Needs macOS 26 or later, and Safari can still be loud for a moment |
+| **Quieter during calls** | Other apps drop to a lower volume during a call, if you turn it on. Other tabs of the browser that has the call stay as they are |
+| **Microphone switch** | Mutes all microphones at once |
 
 It remembers your choices after a restart, and leaves apps alone until you change something.
 
 ## New, not yet tried by hand
 These pass automated tests where a test is possible, but nobody has checked them by ear or by clicking through them yet.
-- An order of preferred outputs, and your own names for outputs or hiding them
-- Several outputs for one app. They may echo, because each output has its own delay
-- A volume limit for an output. Only for outputs that have their own volume
-- A volume slider for monitors that have none. Using the volume keys for it needs the Input Monitoring permission
-- Balance, volume up to 200% with a limiter, and evening out loud and quiet parts, for each app
+
+**Sound**
+- Balance, up to 200% with a limiter, and evening out loud and quiet parts, for each app
 - A 10-band equaliser for each app and output, and headphone correction from a file you choose
+- Recording an app to a WAV file, only when you press Record. It records the sound before volume and equaliser, and leaves
+  out pauses
+
+**Outputs**
+- Several outputs for one app. They may echo, because each output has its own delay
+- A volume slider for monitors that have none. Using the volume keys for it needs the Input Monitoring permission
+- A volume limit, for outputs that have their own volume
+- An order of preferred outputs, and renaming or hiding them
+
+**Control**
 - Scenes that save and restore your setup
-- Pinning and ignoring apps
-- Pausing music during calls. Only for Music and Spotify, and macOS asks for permission for each
-- Recording an app to a WAV file, only when you press Record. It records the sound before volume and equaliser, and leaves out
-  pauses
 - Keyboard shortcuts, actions for the Shortcuts app and `volumutt:` links
+- Pausing Music and Spotify during calls. macOS asks for permission for each
+- Pinning and ignoring apps
 
 ## What it can't do
-- Send one app to AirPlay. [docs/airplay.md](docs/airplay.md) explains why
-- Feed app sound into Zoom or OBS as a microphone. This is planned
-
-## Build it yourself
-You need Xcode and [Rust](https://rustup.rs).
-
-```
-scripts/build-app.sh
-open build/Volumutt.app
-```
+- Send one app to an AirPlay speaker. [Here is why](docs/airplay.md)
+- Feed app sound into Zoom or OBS as a microphone
+- Give each browser tab its own volume
+- Run on Intel Macs
 
 ## Privacy
 Sound never leaves your Mac. Volumutt makes no network connections, has no accounts or analytics, and
@@ -87,6 +94,14 @@ tccutil reset All dev.volumutt.app
 With Homebrew, `brew uninstall --zap volumutt` removes the app and its settings.
 
 It installs nothing else: no driver, no background service.
+
+## Build it yourself
+You need Xcode and [Rust](https://rustup.rs).
+
+```
+scripts/build-app.sh
+open build/Volumutt.app
+```
 
 ## How it works
 A Rust engine captures each app you change with a Core Audio process tap, applies the volume and plays the result on the
