@@ -64,7 +64,7 @@ struct RecordingRow: Decodable, Equatable {
 
 struct Duck: Codable, Equatable {
     var on = false
-    var level: Float = 0.3
+    var level: Float = 0.5
 }
 
 struct SceneRow: Decodable, Equatable, Identifiable {
@@ -1016,7 +1016,7 @@ struct DuckSetting: View {
                 }
                 .padding(.leading, 20)
             }
-            Text("A call is any app that uses the microphone and plays sound at the same time. Other sound in the same app, such as another browser tab, stays as it is.")
+            Text("A call is any app that uses the microphone and plays sound at the same time. Other apps go no lower than 20%. Other sound in the same app, such as another browser tab, stays as it is.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

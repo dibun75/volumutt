@@ -21,6 +21,8 @@ use crate::{dsp, hal};
 const LET_GO: Duration = Duration::from_secs(5);
 /// A call counts as over after this long without the microphone, so a short drop doesn't bring the music back up.
 const CALL_OVER: Duration = Duration::from_secs(3);
+/// A call never takes an app below this: 20% on the slider, squared like every slider position.
+const QUIETEST_IN_CALL: f32 = 0.04;
 /// FaceTime and iPhone calls run in this system service, which belongs to no app.
 const FACETIME: &str = "com.apple.avconferenced";
 const APPS_CHANGED: u32 = objc2_core_audio::kAudioHardwarePropertyProcessObjectList;
@@ -173,7 +175,7 @@ impl Choice {
 #[serde(default)]
 pub struct Duck {
     pub on: bool,
-    /// How far down, as a slider position from 0 to 1. Multiplies each app's own volume.
+    /// How far down, as a slider position from 0 to 1. Multiplies each app's own volume, down to a floor.
     pub level: f32,
 }
 
@@ -181,7 +183,7 @@ impl Default for Duck {
     fn default() -> Self {
         Self {
             on: false,
-            level: 0.3,
+            level: 0.5,
         }
     }
 }
@@ -314,12 +316,12 @@ impl Calls {
         self.last.is_some()
     }
 
-    /// What to multiply this app's volume by.
-    fn gain(&self, duck: Duck, app: &str) -> f32 {
+    /// The gain of an app whose own gain is `own`. Never more than that, so an app that is quiet already stays as it is.
+    fn gain(&self, duck: Duck, app: &str, own: f32) -> f32 {
         if duck.on && self.active() && !self.apps.contains(app) {
-            duck.level * duck.level
+            own.min((own * duck.level * duck.level).max(QUIETEST_IN_CALL))
         } else {
-            1.0
+            own
         }
     }
 }
@@ -530,6 +532,8 @@ struct State {
     default_uid: String,
     visible: bool,
     calls: Calls,
+    /// The apps a call has turned down, to log when that starts and ends.
+    lowered: BTreeSet<String>,
     mic_open: Vec<String>,
     /// The own volume of each output that has one, by uid.
     volumes: HashMap<String, f32>,
@@ -842,7 +846,7 @@ impl Mixer {
                     also: c.also.iter().map(|o| s.show(o)).collect(),
                     plays_on: plays_on(c),
                     recording: recording(id),
-                    level: level * c.gain() * s.calls.gain(s.settings.duck, id),
+                    level: level * s.calls.gain(s.settings.duck, id, c.gain()),
                 }
             })
             .collect();
@@ -1080,6 +1084,14 @@ impl Inner {
     }
 }
 
+/// Writes a line to the system log, where Console finds it under the app's name.
+fn log(line: &str) {
+    if let Ok(line) = std::ffi::CString::new(line) {
+        // SAFETY: both are C strings that live through the call, and the format takes exactly one.
+        unsafe { libc::syslog(libc::LOG_NOTICE, c"%s".as_ptr(), line.as_ptr()) };
+    }
+}
+
 impl State {
     fn record(&mut self, app: &str, path: PathBuf) -> Result<Recording, String> {
         let slot = self.slot((app.to_string(), None));
@@ -1195,15 +1207,40 @@ impl State {
         ids.sort();
         ids.dedup();
         ids.iter().for_each(|id| self.sync(id, inner));
+        self.log_lowered();
+    }
+
+    /// The running apps that are quieter now because of a call.
+    fn lowered_now(&self) -> BTreeSet<String> {
+        let own = |id: &str| self.settings.apps.get(id).map_or(1.0, Choice::gain);
+        let ignored = |id: &str| self.settings.apps.get(id).is_some_and(|c| c.ignored);
+        self.rows
+            .keys()
+            .filter(|id| !ignored(id))
+            .filter(|id| self.calls.gain(self.settings.duck, id, own(id)) < own(id))
+            .cloned()
+            .collect()
+    }
+
+    /// Runs on the mixer's own thread or the interface's, never on the audio thread.
+    fn log_lowered(&mut self) {
+        let now = self.lowered_now();
+        for id in now.difference(&self.lowered) {
+            let by: Vec<&str> = self.calls.apps.iter().map(String::as_str).collect();
+            log(&format!("lowered {id} for a call in [{}]", by.join(", ")));
+        }
+        for id in self.lowered.difference(&now) {
+            log(&format!("{id} is no longer lowered for a call"));
+        }
+        self.lowered = now;
     }
 
     /// Gives one app the route it needs now, or takes it away.
     fn sync(&mut self, id: &str, inner: &Inner) {
         let choice = self.settings.apps.get(id).cloned().unwrap_or_default();
-        let duck = self.calls.gain(self.settings.duck, id);
         let main = (id.to_string(), None);
         let main_uid = self.plays_on(&choice).to_string();
-        let shape = self.shape(&choice, &main_uid, duck);
+        let shape = self.shape(id, &choice, &main_uid);
         let plain = choice.is_plain() && shape.gain == 1.0 && shape.filters.is_empty();
         let playing = self.rows.get(id).is_some_and(|r| r.playing);
         let let_go = match self.slots.get_mut(&main) {
@@ -1265,7 +1302,7 @@ impl State {
             },
         )];
         for o in extra {
-            let shape = self.shape(&choice, &o.uid, duck);
+            let shape = self.shape(id, &choice, &o.uid);
             let mut spec = routes[0].2.clone();
             spec.output = Some(o.uid.clone());
             spec.fallback.clear();
@@ -1279,7 +1316,7 @@ impl State {
     }
 
     /// Everything that happens to an app's sound on its way to this output.
-    fn shape(&self, c: &Choice, uid: &str, duck: f32) -> Shape {
+    fn shape(&self, id: &str, c: &Choice, uid: &str) -> Shape {
         let d = self.settings.devices.get(uid);
         // An output with a volume limit doesn't get boosted sound: that would go around the limit.
         let boost = c.boost && d.is_none_or(|d| d.max.is_none());
@@ -1291,7 +1328,7 @@ impl State {
             .map_or(1.0, |v| v * v);
         let correction = d.and_then(|d| d.correction.as_ref()).filter(|c| c.on);
         Shape {
-            gain: c.gain().min(most) * duck * soft,
+            gain: self.calls.gain(self.settings.duck, id, c.gain().min(most)) * soft,
             balance: c.balance,
             boost,
             even: c.even,
@@ -1386,18 +1423,86 @@ mod tests {
             level: 0.5,
         };
         let (mut c, t) = (Calls::default(), Instant::now());
-        assert_eq!(c.gain(on, "music"), 1.0);
+        assert_eq!(c.gain(on, "music", 1.0), 1.0);
         c.update(&[Some("zoom".into())], t);
-        assert_eq!((c.gain(on, "music"), c.gain(on, "zoom")), (0.25, 1.0));
-        assert_eq!(c.gain(Duck::default(), "music"), 1.0);
+        assert_eq!(
+            (c.gain(on, "music", 1.0), c.gain(on, "zoom", 1.0)),
+            (0.25, 1.0)
+        );
+        assert_eq!(c.gain(Duck::default(), "music", 1.0), 1.0);
         // A short drop of the microphone keeps the call.
         c.update(&[], t + CALL_OVER / 2);
-        assert_eq!(c.gain(on, "music"), 0.25);
+        assert_eq!(c.gain(on, "music", 1.0), 0.25);
         c.update(&[], t + CALL_OVER);
-        assert_eq!(c.gain(on, "music"), 1.0);
+        assert_eq!(c.gain(on, "music", 1.0), 1.0);
         // FaceTime has no app to leave alone.
         c.update(&[None], t);
-        assert_eq!(c.gain(on, "music"), 0.25);
+        assert_eq!(c.gain(on, "music", 1.0), 0.25);
+    }
+
+    #[test]
+    fn a_call_never_takes_an_app_below_the_floor_or_makes_it_louder() {
+        let mut c = Calls::default();
+        c.update(&[Some("zoom".into())], Instant::now());
+        for level in 0..=20 {
+            let duck = Duck {
+                on: true,
+                level: level as f32 / 20.0,
+            };
+            for v in 0..=40 {
+                let mut a = Choice {
+                    boost: true,
+                    ..Choice::default()
+                };
+                a.set_volume(v as f32 / 20.0);
+                let own = a.gain();
+                let g = c.gain(duck, "music", own);
+                assert!(g <= own, "{own} went up to {g}");
+                assert!(g >= own.min(QUIETEST_IN_CALL), "{own} went down to {g}");
+                assert_eq!(c.gain(duck, "zoom", own), own);
+            }
+        }
+        let on = Duck {
+            on: true,
+            level: 0.3,
+        };
+        assert_eq!(c.gain(on, "music", 0.32 * 0.32), QUIETEST_IN_CALL);
+        assert_eq!(c.gain(on, "music", 0.01), 0.01);
+        assert_eq!(c.gain(on, "music", 0.0), 0.0);
+    }
+
+    #[test]
+    fn only_running_apps_that_get_quieter_count_as_lowered() {
+        let mut s = State::default();
+        s.settings.duck.on = true;
+        for id in ["music", "zoom", "quiet", "muted", "ignored"] {
+            let owner = apps::Owner {
+                id: id.to_string(),
+                name: id.to_string(),
+                path: String::new(),
+            };
+            s.rows.insert(
+                id.to_string(),
+                Row {
+                    owner: owner.into(),
+                    playing: true,
+                    recording: false,
+                    bundles: BTreeSet::new(),
+                },
+            );
+        }
+        s.choice("quiet").set_volume(0.1);
+        s.choice("muted").muted = true;
+        s.choice("ignored").ignored = true;
+        s.choice("closed").set_volume(0.9);
+        assert!(s.lowered_now().is_empty());
+        s.calls.update(&[Some("zoom".into())], Instant::now());
+        assert_eq!(s.lowered_now(), BTreeSet::from(["music".to_string()]));
+        let quiet = s.settings.apps["quiet"].clone();
+        assert_eq!(s.shape("quiet", &quiet, "x").gain, quiet.gain());
+        assert_eq!(s.shape("music", &Choice::default(), "x").gain, 0.25);
+        s.calls.update(&[], Instant::now() + CALL_OVER * 2);
+        assert!(s.lowered_now().is_empty());
     }
 
     #[test]
@@ -1406,6 +1511,11 @@ mod tests {
         assert!(matches!(c, Command::Duck(d) if d.on && d.level == 0.4));
         let s: Settings = serde_json::from_str(r#"{"heard":true,"apps":{}}"#).unwrap();
         assert!(s.heard && s.duck == Duck::default());
+        assert_eq!((s.duck.on, s.duck.level), (false, 0.5));
+        // A level that was saved stays.
+        let s: Settings =
+            serde_json::from_str(r#"{"duck":{"on":true,"level":0.3},"apps":{}}"#).unwrap();
+        assert_eq!(s.duck.level, 0.3);
     }
 
     #[test]
@@ -1506,9 +1616,9 @@ mod tests {
         c.set_volume(7.0);
         assert_eq!(c.gain(), dsp::MAX_BOOST);
         let mut s = State::default();
-        assert!(s.shape(&c, "a", 1.0).boost);
+        assert!(s.shape("app", &c, "a").boost);
         s.device("a").max = Some(0.5);
-        let limited = s.shape(&c, "a", 1.0);
+        let limited = s.shape("app", &c, "a");
         assert!(!limited.boost && limited.gain == 1.0);
         // An app that may be boosted but isn't needs no route, and the permission is still saved.
         let ready = Choice {
@@ -1530,7 +1640,7 @@ mod tests {
         let mut s = State::default();
         s.device("a").eq = bands;
         let plain = Choice::default();
-        let count = |s: &State, c: &Choice, uid| s.shape(c, uid, 1.0).filters.len();
+        let count = |s: &State, c: &Choice, uid| s.shape("app", c, uid).filters.len();
         assert_eq!((count(&s, &plain, "a"), count(&s, &plain, "b")), (10, 0));
         // An app's own bands come on top, and flat ones count as nothing.
         let both = Choice {
@@ -1543,10 +1653,10 @@ mod tests {
         assert_eq!(count(&s, &plain, "a"), 0);
         // So does a volume for a monitor that has none. Once the monitor has its own, that one counts.
         s.device("c").soft = Some(0.5);
-        assert_eq!(s.shape(&plain, "c", 1.0).gain, 0.25);
-        assert_eq!(s.shape(&plain, "a", 1.0).gain, 1.0);
+        assert_eq!(s.shape("app", &plain, "c").gain, 0.25);
+        assert_eq!(s.shape("app", &plain, "a").gain, 1.0);
         s.volumes.insert("c".into(), 0.8);
-        assert_eq!(s.shape(&plain, "c", 1.0).gain, 1.0);
+        assert_eq!(s.shape("app", &plain, "c").gain, 1.0);
         // A headphone correction works the same way.
         s.device("b").correction = Some(Correction {
             name: "HD 600".into(),
