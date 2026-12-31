@@ -7,9 +7,22 @@ music to the speakers and a call to your headset.
 
 ![The Volumutt window with a volume slider and an output menu for each app](docs/images/window.png)
 
-> **In development.** There is no download yet. The first sound tests passed on one Mac mini, including 8 hours without a
-> dropout. Tests on a MacBook are still to come. Every result, including the bad ones, is in
-> [docs/feasibility.md](docs/feasibility.md).
+> **This is a beta.** An 8-hour run without a dropout passed on one Mac mini, but on an earlier version. Not tested on this
+> version yet: 8 hours of playing, sleep and wake, any MacBook, and the features listed under "not yet tried by hand". Every
+> result, including the bad ones, is in [docs/feasibility.md](docs/feasibility.md).
+
+## Install
+You need an Apple silicon Mac with macOS 14.2 or later.
+[Download the latest version](https://github.com/dibun75/volumutt/releases/latest), open it and drag Volumutt to
+Applications. Or use Homebrew:
+
+```
+brew tap dibun75/volumutt https://github.com/dibun75/volumutt
+brew install --cask dibun75/volumutt/volumutt
+```
+
+Play something, click the dog in the menu bar and move a slider. macOS asks for permission to record audio, because that is
+how Volumutt gets hold of an app's sound. Until you allow it, your apps play as usual.
 
 ## What it does
 Tried by hand on one Mac mini:
@@ -42,16 +55,13 @@ These pass automated tests where a test is possible, but nobody has checked them
 - Send one app to AirPlay. [docs/airplay.md](docs/airplay.md) explains why
 - Feed app sound into Zoom or OBS as a microphone. This is planned
 
-## Build it
-You need an Apple silicon Mac with macOS 14.2 or later, Xcode and [Rust](https://rustup.rs).
+## Build it yourself
+You need Xcode and [Rust](https://rustup.rs).
 
 ```
 scripts/build-app.sh
 open build/Volumutt.app
 ```
-
-Play something, click the dog in the menu bar and move a slider. macOS asks for permission to record audio, because that is
-how Volumutt gets hold of an app's sound. Until you allow it, your apps play as usual.
 
 ## Privacy
 Sound never leaves your Mac. Volumutt makes no network connections, has no accounts or analytics, and
@@ -61,7 +71,7 @@ records only when you press Record.
 Quit Volumutt, and normal Mac sound comes back. To see what might be in the way, open Check-up in the window or run:
 
 ```
-build/Volumutt.app/Contents/MacOS/Volumutt doctor
+/Applications/Volumutt.app/Contents/MacOS/Volumutt doctor
 ```
 
 ## Remove it
@@ -74,6 +84,8 @@ defaults delete dev.volumutt.app
 tccutil reset All dev.volumutt.app
 ```
 
+With Homebrew, `brew uninstall --zap volumutt` removes the app and its settings.
+
 It installs nothing else: no driver, no background service.
 
 ## How it works
@@ -82,4 +94,4 @@ output you chose. The SwiftUI app talks to it through a small C interface. If Vo
 tap and the app plays by itself again.
 
 ## Licence
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). The packages it includes are in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).

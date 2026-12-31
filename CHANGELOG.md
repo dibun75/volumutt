@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (not released yet)
+## 0.1.0 beta, 2026-12-31
 First version, for Apple silicon Macs with macOS 14.2 or later.
 
 - Volume, mute and output for each app, from the menu bar or a window
@@ -13,3 +13,6 @@ First version, for Apple silicon Macs with macOS 14.2 or later.
 - Scenes, keyboard shortcuts, Shortcuts actions and `volumutt://` links
 - Recording one app to a WAV file
 - Check-up, which looks for missing permissions and other audio apps in the way
+
+Not tested on this version yet: 8 hours of playing, sleep and wake, any MacBook, and most of the newer features. The
+[README](README.md) lists which.

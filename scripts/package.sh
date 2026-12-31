@@ -14,6 +14,7 @@ stage=$(mktemp -d) # macOS empties this folder by itself
 export RUSTFLAGS="--remap-path-prefix=$PWD=volumutt --remap-path-prefix=$HOME/.cargo=cargo"
 export CARGO_TARGET_DIR=target/package
 APP="$stage/Volumutt.app" SIGN="$SIGN" scripts/build-app.sh
+cp THIRD-PARTY-LICENSES.txt "$stage/"
 ln -s /Applications "$stage/Applications"
 hdiutil create -quiet -ov -fs HFS+ -format UDZO -volname "Volumutt $version" -srcfolder "$stage" "$dmg"
 if [ -n "$SIGN" ]; then codesign --timestamp --sign "$SIGN" "$dmg"; fi
