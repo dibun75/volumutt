@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 beta, 2026-12-31
+- A `volumutt://` link no longer closes and reopens the Volumutt window.
+- Muting an app no longer moves the rows below it.
+
+The tests that 0.1.0 still needed are still to be done.
+
 ## 0.1.0 beta, 2026-12-31
 First version, for Apple silicon Macs with macOS 14.2 or later.
 

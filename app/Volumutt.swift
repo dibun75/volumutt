@@ -412,7 +412,7 @@ struct AppRowView: View {
                 HStack(spacing: 8) {
                     Button { mixer.toggleMute(app) } label: {
                         Image(systemName: app.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .frame(width: 18)
+                            .frame(width: 18, height: 14) // the two pictures differ in height, the row must not
                             .foregroundStyle(app.muted ? Color.red : Color.secondary)
                     }
                     .buttonStyle(.plain)
@@ -1122,6 +1122,8 @@ struct VolumuttApp: App {
                 .onDisappear { NSApp.setActivationPolicy(.accessory) }
         }
         .defaultSize(width: 720, height: 480)
+        // AppDelegate handles links. Without this, macOS also closes and reopens the window for each link.
+        .handlesExternalEvents(matching: [])
     }
 }
 

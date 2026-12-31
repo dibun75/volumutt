@@ -1,6 +1,6 @@
 cask "volumutt" do
-  version "0.1.0"
-  sha256 "1db337878ce0cea3369049e8b4c6697b50e43f717f0dc73cc400af2dec27d2f7"
+  version "0.1.1"
+  sha256 "ed4e20d04c2899c72f2fd18da4595958231f683af9042217857ac404a3ba85cf"
 
   url "https://github.com/dibun75/volumutt/releases/download/v#{version}/Volumutt-#{version}.dmg"
   name "Volumutt"
