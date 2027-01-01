@@ -57,7 +57,7 @@ No captured audio is written to disk. Logs hold numbers only.
 | 3 | Sleep and wake 20 times | Sound returns 20 of 20; we hold nothing awake when idle |
 | 4 | 30-minute video call, microphone on, call volume changed | No echo, distortion or growing delay |
 | 5 | `kill -9` the engine during playback, 20 times | Normal sound returns every time, with no restart |
-| 6 | One app to an AirPlay speaker | Recorded only; does not decide |
+| 6 | One app to an AirPlay speaker. [Results](airplay.md#tested) | Recorded only; does not decide |
 
 "Flat" in test 1 means: over the last 7 hours delay moves by less than 1 ms and memory grows by less than 1 MB.
 

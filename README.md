@@ -52,6 +52,8 @@ Also tried by hand:
 - **Recording** an app to a WAV file, only when you press Record. It records the sound before volume and equaliser, and leaves
   out pauses
 - **Several outputs for one app.** They may echo, because each output has its own delay
+- **AirPlay for one app,** tried with a MacBook as the speaker. It is heard about a second later, and a macOS update could
+  break it, because Apple has no official way to do this. [How it works](docs/airplay.md)
 - **A volume limit,** for outputs that have their own volume
 - **Scenes** that save and restore your setup
 - **Keyboard shortcuts,** actions for the Shortcuts app and `volumutt:` links
@@ -65,17 +67,18 @@ These pass automated tests where a test is possible, but nobody has checked them
 - Headphone correction from a file you choose
 - An order of preferred outputs, and renaming or hiding them
 - Pinning and ignoring apps
+- An app going back to its AirPlay speaker by itself after a short break in the network
 
 ## What it can't do
-- Send one app to an AirPlay speaker. That comes in version 0.2, and [this is how it works](docs/airplay.md)
+- Use two AirPlay speakers for two different apps, or match a video to an AirPlay speaker
 - Feed app sound into Zoom or OBS as a microphone
 - Give each browser tab its own volume
 - Run on Intel Macs
 
 ## Privacy
-Sound never leaves your Mac. (From version 0.2, which is not out yet, there is one exception: if you choose an AirPlay
-speaker for an app, macOS sends that app's sound over your network to that speaker.) Volumutt makes no network connections, has no accounts or analytics, and
-records only when you press Record.
+Sound stays on your Mac, with one exception: if you choose an AirPlay speaker for an app, macOS sends that app's sound over
+your network to that speaker. Volumutt makes no other use of the network, has no accounts or analytics, and records only when
+you press Record.
 
 ## If something sounds wrong
 Quit Volumutt, and normal Mac sound comes back. To see what might be in the way, open Check-up in the window or run:

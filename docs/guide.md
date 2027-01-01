@@ -1,7 +1,7 @@
 # Volumutt guide
 
 Click the dog in the menu bar for the quick controls. Press Open Volumutt there for everything else. This guide describes
-version 0.1.2. In 0.1.1, the options for each app and output are only in the "…" menus.
+version 0.2.0. Older versions don't have everything here.
 
 ## Each app
 An app appears when it makes a sound. In its row you set the volume, mute it and choose where it plays.
@@ -24,11 +24,10 @@ Click the output's name in the app's row.
 - **Default output** follows the Mac.
 - Any other choice stays with the app. If that output disconnects, the app moves to another one and goes back when it returns.
 - **Play here as well** adds a second output. Two speakers in one room may echo, because each has its own delay.
-- **AirPlay speaker…** (from version 0.2, not out yet) opens a small window where you choose a speaker. Only this app plays
-  there, about a second later, so videos won't match. Volume and mute are heard a second later too. Other apps can then use
-  the same speaker, but not a second one. If the speaker goes away, the app plays on the Mac again within
-  about 10 seconds. After you quit Volumutt,
-  choose the speaker again.
+- **AirPlay speaker…** opens a small window where you choose a speaker. Only this app plays there, about a second later, so
+  videos won't match. Volume and mute are heard a second later too. Other apps can then use the same speaker, but not a second
+  one. If the speaker goes away, the app plays on the Mac again within about 10 seconds. After you quit Volumutt, choose the
+  speaker again.
 
 ## Each output
 Look under **Settings, Options for each output**, or under **Outputs** and the **"…"** next to an output.

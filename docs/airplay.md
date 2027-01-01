@@ -23,6 +23,17 @@ document:
   the Mac. If the speaker answers again within the two minutes, the app goes back to it.
 - **The network:** macOS connects to the speaker and sends the sound. Nothing goes anywhere before you choose one.
 
+## Tested
+On 2027-01-01, from a Mac mini with macOS 27.3 to a MacBook Pro as the speaker, with music from Firefox:
+
+| Test | Result |
+|---|---|
+| Choosing the speaker, volume, listening for gaps | Fine by ear |
+| Wi-Fi off on the MacBook, without our own check | The music came back on the Mac mini after 2 minutes |
+| The same with our check | Back after 5 to 7 seconds |
+| Going back to the speaker by itself when Wi-Fi returns | Not seen yet |
+| Other speakers, such as a HomePod or a TV | Not tested |
+
 `volumutt-airplay --check` inside the app says whether the calls exist on your Mac. To test everything except the speaker,
 without hearing anything:
 ```
