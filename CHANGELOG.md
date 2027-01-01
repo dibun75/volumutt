@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.1.2 beta, 2027-01-01
 - Wherever Volumutt needs you to change something in System Settings, a button now opens the right page: for the volume keys,
   pausing Music and Spotify, opening at login, and in Check-up.
 - Settings now shows every option for each app and each output. Before, they were only in the "…" menus.
