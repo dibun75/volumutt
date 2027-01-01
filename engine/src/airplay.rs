@@ -6,7 +6,7 @@
 //! Each route puts its finished sound in a ring. A thread here takes it out and writes it to the helper. The helper reports
 //! the speaker twice a second. Silence from the helper counts as no speaker.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -51,6 +51,8 @@ struct Shared {
     show: AtomicBool,
     /// When the window was asked for. It takes a moment to open.
     asked: Mutex<Option<Instant>>,
+    /// The speaker doesn't answer, though macOS still waits for it.
+    lost: AtomicBool,
 }
 
 struct Running {
@@ -92,6 +94,7 @@ impl AirPlay {
                 next: AtomicU32::new(1),
                 show: AtomicBool::new(false),
                 asked: Mutex::default(),
+                lost: AtomicBool::new(false),
             }),
             running: Mutex::default(),
         }
@@ -152,6 +155,8 @@ impl AirPlay {
                 let _ = send(&shared, &alive, input);
             });
             let (shared, alive) = (self.shared.clone(), on.clone());
+            std::thread::spawn(move || watch(&shared, &alive));
+            let (shared, alive) = (self.shared.clone(), on.clone());
             std::thread::spawn(move || {
                 for line in BufReader::new(output).lines().map_while(Result::ok) {
                     if let Ok(s) = serde_json::from_str(&line)
@@ -176,6 +181,7 @@ impl AirPlay {
             s = Status::default();
         }
         let asked = *self.shared.asked.lock().unwrap();
+        s.ok &= !self.shared.lost.load(Acquire);
         s.window |= asked.is_some_and(|t| t.elapsed() < STALE);
         s
     }
@@ -209,6 +215,7 @@ impl AirPlay {
         let _ = r.child.kill();
         let _ = r.child.wait();
         self.shared.status.lock().unwrap().0 = Status::default();
+        self.shared.lost.store(false, Release);
     }
 
     /// The speaker as an output among `devices`, and the output that gives the beat for it.
@@ -251,6 +258,98 @@ pub fn beat(devices: &[Device]) -> Option<&Device> {
     let mut all = devices.iter().filter(calm);
     let first = all.clone().next();
     all.find(|d| d.transport == "bltn").or(first)
+}
+
+/// The speaker answers macOS every 2 seconds.
+const LOOK: Duration = Duration::from_secs(1);
+const NO_ANSWER: Duration = Duration::from_secs(6);
+
+/// Looks whether the speaker still answers. When it drops off the network, macOS waits two minutes before it says so. Until
+/// then the app would be silent. This only reads this Mac's own list of connections, and sends nothing.
+fn watch(shared: &Shared, on: &AtomicBool) {
+    let mut answers = Answers::default();
+    while on.load(Acquire) {
+        std::thread::sleep(LOOK);
+        let lost = shared.lost.load(Acquire);
+        let gone = shared.status.lock().unwrap().0.speaker.is_none();
+        if gone || !lost && shared.lanes.lock().unwrap().is_empty() {
+            answers = Answers::default();
+            if on.load(Acquire) {
+                shared.lost.store(false, Release);
+            }
+            continue;
+        }
+        let list = Command::new("/usr/sbin/netstat")
+            .args(["-anvW", "-p", "tcp"])
+            .output();
+        // Without the list, macOS still tells us after two minutes.
+        let list = list.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        let now = answers.look(&list.unwrap_or_default(), Instant::now());
+        if now != lost && on.load(Acquire) {
+            shared.lost.store(now, Release);
+        }
+    }
+}
+
+/// What came back from one speaker.
+struct Answer {
+    bytes: u64,
+    last: Instant,
+    /// Looks in a row that found something new.
+    fresh: u32,
+}
+
+#[derive(Default)]
+struct Answers {
+    from: HashMap<String, Answer>,
+    lost: bool,
+}
+
+impl Answers {
+    /// `list` comes from netstat. Returns whether the speaker is lost.
+    fn look(&mut self, list: &str, now: Instant) -> bool {
+        let mut bytes: HashMap<&str, u64> = HashMap::new();
+        let mut waiting = HashSet::new();
+        for line in list.lines().filter(|l| l.contains(" AirPlayXPCHelper:")) {
+            // Protocol, receive queue, send queue, our address, theirs, state, bytes received.
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let [_, _, queue, _, there, "ESTABLISHED", got, ..] = f[..] else {
+                continue;
+            };
+            let (Some((who, _)), Ok(got)) = (there.rsplit_once('.'), got.parse::<u64>()) else {
+                continue;
+            };
+            *bytes.entry(who).or_default() += got;
+            if queue != "0" {
+                waiting.insert(who);
+            }
+        }
+        self.from.retain(|who, _| bytes.contains_key(who.as_str()));
+        for (who, b) in &bytes {
+            let a = self.from.entry(who.to_string()).or_insert(Answer {
+                bytes: *b,
+                last: now,
+                fresh: 0,
+            });
+            if a.bytes != *b {
+                (a.bytes, a.last) = (*b, now);
+                a.fresh += 1;
+            } else if now - a.last >= NO_ANSWER {
+                a.fresh = 0;
+            }
+        }
+        let silent = |a: &Answer| now - a.last >= NO_ANSWER;
+        self.lost = if self.lost {
+            // Back after a few answers. No connection at all is no answer: macOS may close it while nothing plays.
+            !self.from.values().any(|a| a.fresh >= 3)
+        } else {
+            // With several speakers on this Mac we can't tell which is ours. Then one that answers is enough.
+            !self.from.is_empty()
+                && self.from.values().all(silent)
+                && self.from.keys().any(|who| waiting.contains(who.as_str()))
+        };
+        self.lost
+    }
 }
 
 const SOUND: u32 = 1;
@@ -536,6 +635,52 @@ mod tests {
         let t = Instant::now();
         a.tend(true);
         assert!(a.running.lock().unwrap().is_none() && t.elapsed() < Duration::from_secs(2));
+    }
+
+    fn connection(who: &str, queue: u32, got: u32) -> String {
+        format!(
+            "tcp4  0  {queue}  192.168.1.5.57164  {who}.7000  ESTABLISHED  {got}  332  131456  66608 AirPlayXPCHelper:812 00102\n"
+        )
+    }
+
+    /// Looks once a second and returns the seconds at which the answer changed.
+    fn changes(seconds: u32, list: impl Fn(u32) -> String) -> Vec<(u32, bool)> {
+        let (mut a, start) = (Answers::default(), Instant::now());
+        let mut all = vec![(0, false)];
+        for s in 0..seconds {
+            let now = a.look(&list(s), start + Duration::from_secs(s.into()));
+            if now != all[all.len() - 1].1 {
+                all.push((s, now));
+            }
+        }
+        all.split_off(1)
+    }
+
+    #[test]
+    fn a_speaker_that_stops_answering_is_noticed_and_taken_back() {
+        // Answers every 2 seconds, except between 20 and 60.
+        let got = |s: u32| if s < 60 { s.min(20) / 2 } else { s / 2 };
+        let list = |s: u32| {
+            let stuck = (20..60).contains(&s);
+            connection("192.168.1.146", u32::from(stuck) * 9000, got(s))
+                + "tcp4 0 0 *.7000 *.* LISTEN 0 0 131072 131072 AirPlay Receiver:1402 00100\n"
+        };
+        assert_eq!(changes(100, list), [(26, true), (64, false)]);
+        // No connection is left. The helper still names the speaker, so the app must not go back there.
+        let list = |s: u32| if s < 50 { list(s) } else { String::new() };
+        assert_eq!(changes(70, list), [(26, true)]);
+    }
+
+    #[test]
+    fn short_breaks_silence_and_other_speakers_are_no_loss() {
+        // Nothing new for 5 seconds at a time.
+        let slow = |s: u32| connection("192.168.1.146", 9000, s / 5);
+        assert_eq!(changes(60, slow), []);
+        // No answers, but nothing is waiting to be sent either.
+        assert_eq!(changes(60, |_| connection("192.168.1.146", 0, 7)), []);
+        let two = |s: u32| connection("192.168.1.146", 9000, 7) + &connection("fe80::1%en1", 0, s);
+        assert_eq!(changes(60, two), []);
+        assert_eq!(changes(60, |_| "not what we expect".into()), []);
     }
 
     #[test]

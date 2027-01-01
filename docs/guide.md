@@ -26,7 +26,8 @@ Click the output's name in the app's row.
 - **Play here as well** adds a second output. Two speakers in one room may echo, because each has its own delay.
 - **AirPlay speaker…** (from version 0.2, not out yet) opens a small window where you choose a speaker. Only this app plays
   there, about a second later, so videos won't match. Volume and mute are heard a second later too. Other apps can then use
-  the same speaker, but not a second one. If the speaker goes away, the app plays on the Mac again. After you quit Volumutt,
+  the same speaker, but not a second one. If the speaker goes away, the app plays on the Mac again within
+  about 10 seconds. After you quit Volumutt,
   choose the speaker again.
 
 ## Each output
