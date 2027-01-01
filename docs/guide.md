@@ -10,6 +10,7 @@ The other options are in two places: **Settings, Options for each app**, and the
 
 | Option | What it does |
 |---|---|
+| Reduce background noise | For calls (from version 0.3, not out yet). Keeps voices and takes away sounds such as fans and typing. Other people talking in the background stay, and music almost disappears. You hear everything about 0.06 seconds later, as one sound in the middle. It changes what you hear, not what others hear from your microphone |
 | Even out loudness | Turns loud parts down, for films and podcasts. It never makes anything louder |
 | Allow up to 200% | Lets the slider go past 100% for apps that are too quiet. A limiter holds back the loudest peaks. Start low |
 | Balance | Moves the sound to the left or right |

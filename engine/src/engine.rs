@@ -9,6 +9,7 @@ use objc2_core_audio::*;
 
 use crate::airplay::{self, AirPlay, Lane};
 use crate::apps;
+use crate::clean::Cleaner;
 use crate::dsp::{self, Chain, OutBuf, Sound};
 use crate::eq;
 use crate::hal::{self, Aggregate, Device, Id, IoProc, IoStats, Listener, Process, Tap};
@@ -74,6 +75,8 @@ pub struct RouteSpec {
     pub hush: Vec<String>,
     /// `false` only measures the app's level and leaves its sound alone.
     pub control: bool,
+    /// Takes background noise away from voices.
+    pub clean: bool,
     /// For tests: the (frequency, amplitude) this app is known to play, checked just before output.
     pub check: Option<(f64, f64)>,
 }
@@ -155,6 +158,8 @@ struct Live {
     built_for: Wanted,
     /// The app is muted and we play it instead.
     control: bool,
+    /// Background noise was to be taken away when this was built.
+    clean: bool,
     io: IoProc,
     // Dropped after `io`, which uses it.
     agg: Aggregate,
@@ -479,6 +484,7 @@ impl Route {
             } else {
                 "only listening"
             }),
+            Some(l) if control && l.clean != self.spec.clean => Some("noise reduction changed"),
             Some(l) if l.built_for.device != wanted.device => Some("output changed"),
             Some(l) if l.built_for.processes != wanted.processes => Some("app processes changed"),
             Some(l) if l.agg.rate().is_ok_and(|r| r != l.rate) => Some("sample rate changed"),
@@ -508,7 +514,7 @@ impl Route {
                 wanted.device.name, wanted.device.rate
             ));
             // Build the new route first. Its tap already mutes the app, so nothing slips out at full volume.
-            match self.build(wanted, control, tx, air) {
+            match self.build(wanted, control, tx, air, say) {
                 Ok(l) => {
                     self.drop_live();
                     *self.shared.io.lock().unwrap() =
@@ -582,11 +588,18 @@ impl Route {
         control: bool,
         tx: &Sender<Event>,
         air: &AirPlay,
+        say: &dyn Fn(&str),
     ) -> hal::Result<Live> {
         let tap = Tap::stereo(&wanted.processes, control)?;
         let agg = Aggregate::new(wanted.beat.as_ref().unwrap_or(&wanted.device), tap)?;
         let rate = agg.rate()?;
         let mut chain = Chain::new(rate);
+        if control && self.spec.clean {
+            chain.cleaner = Cleaner::new(rate);
+            if chain.cleaner.is_none() {
+                say("this Mac can't take the background noise away here");
+            }
+        }
         let shared = self.shared.clone();
         let mut checker = self
             .spec
@@ -673,6 +686,7 @@ impl Route {
         Ok(Live {
             built_for: wanted,
             control,
+            clean: self.spec.clean,
             io,
             agg,
             _lane: lane,
@@ -738,6 +752,7 @@ mod tests {
             hush: Vec::new(),
             volume: 1.0,
             control: true,
+            clean: false,
             check: None,
         };
         assert_eq!(extra(None, &[]).pick(&all, Some(&a)), Some(&b));

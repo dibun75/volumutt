@@ -45,6 +45,7 @@ struct AppRow: Decodable, Equatable, Identifiable {
     var balance: Float? = 0
     var eq: Bands? = nil
     var even: Bool? = false
+    var clean: Bool? = false
     var pinned: Bool? = false
     var ignored: Bool? = false
     let output: Output?
@@ -495,6 +496,7 @@ struct AppRowView: View {
 
     private var moreMenu: some View {
         Menu {
+            AppSwitch(.clean, app, mixer)
             AppSwitch(.even, app, mixer)
             Toggle("Show balance", isOn: $showsMore)
             Toggle("Show equaliser", isOn: $showsEq)
@@ -557,7 +559,7 @@ struct AirPlayButton: View {
 
 /// One on-off option of an app, for its menu and for Settings.
 struct AppSwitch: View {
-    enum Kind: String { case even, boost, pin }
+    enum Kind: String { case clean, even, boost, pin }
     let kind: Kind
     let app: AppRow
     let mixer: Mixer
@@ -566,6 +568,7 @@ struct AppSwitch: View {
 
     private var name: String {
         switch kind {
+        case .clean: "Reduce background noise"
         case .even: "Even out loudness"
         case .boost: "Allow up to 200%"
         case .pin: "Pin to the top"
@@ -574,6 +577,7 @@ struct AppSwitch: View {
 
     private var on: Bool {
         switch kind {
+        case .clean: app.clean == true
         case .even: app.even == true
         case .boost: app.boost == true
         case .pin: app.pinned == true
@@ -1021,6 +1025,8 @@ struct AppOptions: View {
                     ForEach(apps) { Text($0.name).tag($0.id) }
                 }
                 .fixedSize()
+                AppSwitch(.clean, app, mixer)
+                Note("For calls. Keeps voices and takes away sounds such as fans and typing. Music almost disappears too. It changes what you hear, not what others hear from you.")
                 AppSwitch(.even, app, mixer)
                 Note("Turns loud parts down, for films and podcasts. It never makes anything louder.")
                 AppSwitch(.boost, app, mixer)

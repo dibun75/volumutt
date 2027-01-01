@@ -128,6 +128,7 @@ pub fn recover(args: &[String]) -> Res<ExitCode> {
             hush: Vec::new(),
             volume: 1.0,
             control: true,
+            clean: false,
             check: Some((f, level(Some(db))?)),
         });
         players.push(p);
@@ -242,6 +243,7 @@ pub fn call(args: &[String]) -> Res<ExitCode> {
         hush: Vec::new(),
         volume: 1.0,
         control: true,
+        clean: false,
         check: None,
     };
     let engine = Engine::start(vec![spec], Box::new(say));
@@ -419,6 +421,7 @@ pub fn airplay(args: &[String]) -> Res<ExitCode> {
         volume: 0.01,
         hush: Vec::new(),
         control: true,
+        clean: false,
         check: None,
     };
     engine.set(0, spec, &shared);

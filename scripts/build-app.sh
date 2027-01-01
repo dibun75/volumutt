@@ -20,7 +20,7 @@ swiftc -O -wmo -swift-version 5 -parse-as-library -target arm64-apple-macosx14.2
   -module-name Volumutt -emit-const-values-path "$work/Volumutt.swiftconstvalues" \
   -Xfrontend -const-gather-protocols-file -Xfrontend "$work/protocols.json" \
   -import-objc-header engine/include/volumutt.h app/*.swift \
-  "$target/release/libvolumutt_engine.a" -framework CoreAudio -o "$bin.new"
+  "$target/release/libvolumutt_engine.a" -framework CoreAudio -framework AudioToolbox -o "$bin.new"
 if [ -n "$APP" ]; then strip -S "$bin.new"; fi # a release leaves out debug notes, which name folders on this Mac
 mv -f "$bin.new" "$bin" # a new file, so a copy that is still running is not disturbed
 printf '%s\n' "$PWD"/app/*.swift > "$work/sources"

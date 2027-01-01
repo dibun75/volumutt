@@ -1,5 +1,6 @@
 pub mod airplay;
 pub mod apps;
+pub mod clean;
 pub mod doctor;
 pub mod dsp;
 pub mod engine;

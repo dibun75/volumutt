@@ -294,6 +294,7 @@ fn parse_route(s: &str) -> Res<RouteSpec> {
         hush: Vec::new(),
         volume: vol / 100.0,
         control: true,
+        clean: false,
         check: None,
     })
 }
@@ -311,6 +312,9 @@ fn run(args: &[String]) -> Res<ExitCode> {
         for (s, f) in specs.iter_mut().zip(list.split(',')) {
             s.check = f.parse().ok().map(|f| (f, LEVEL));
         }
+    }
+    if args.iter().any(|a| a == "--clean") {
+        specs.iter_mut().for_each(|s| s.clean = true);
     }
     let names: Vec<String> = args.iter().filter(|a| a.contains('=')).cloned().collect();
     let base: Vec<f32> = specs.iter().map(|s| s.volume).collect();

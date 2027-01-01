@@ -74,6 +74,8 @@ pub struct Choice {
     pub eq: Bands,
     /// Turns down loud passages.
     pub even: bool,
+    /// Takes background noise away from voices.
+    pub clean: bool,
     /// `None` follows the Mac's default output.
     pub output: Option<Output>,
     /// Plays here as well, at the same volume.
@@ -96,6 +98,7 @@ impl Default for Choice {
             balance: 0.0,
             eq: Bands::default(),
             even: false,
+            clean: false,
             output: None,
             also: Vec::new(),
             bundles: BTreeSet::new(),
@@ -145,6 +148,7 @@ impl Choice {
             && self.balance == 0.0
             && !self.eq.is_active()
             && !self.even
+            && !self.clean
             && self.output.is_none()
             && self.also.is_empty()
     }
@@ -220,6 +224,11 @@ pub enum Command {
     },
     /// Evens out the loudness of an app, or not.
     Even {
+        app: String,
+        on: bool,
+    },
+    /// Takes background noise away from voices, or not.
+    Clean {
         app: String,
         on: bool,
     },
@@ -599,6 +608,7 @@ struct AppView<'a> {
     balance: f32,
     eq: Bands,
     even: bool,
+    clean: bool,
     pinned: bool,
     ignored: bool,
     output: Option<OutputView<'a>>,
@@ -745,6 +755,7 @@ impl Mixer {
                 c.also.extend(o.filter(|_| on));
             }
             Command::Even { app, on } => s.choice(&app).even = on,
+            Command::Clean { app, on } => s.choice(&app).clean = on,
             Command::AppEq { app, eq } => s.choice(&app).eq = eq.clamped(),
             Command::OutputEq { uid, eq } => s.device(&uid).eq = eq.clamped(),
             Command::Pin { app, on } => s.choice(&app).pinned = on,
@@ -861,6 +872,7 @@ impl Mixer {
                     balance: c.balance,
                     eq: c.eq,
                     even: c.even,
+                    clean: c.clean,
                     pinned: c.pinned,
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
@@ -893,6 +905,7 @@ impl Mixer {
                     balance: c.balance,
                     eq: c.eq,
                     even: c.even,
+                    clean: c.clean,
                     pinned: c.pinned,
                     ignored: c.ignored,
                     output: c.output.as_ref().map(|o| s.show(o)),
@@ -1352,6 +1365,7 @@ impl State {
                 hush: choice.bundles.iter().cloned().collect(),
                 volume: 0.0,
                 control: need == Need::Control,
+                clean: choice.clean,
                 check: None,
             },
         )];
@@ -1427,6 +1441,16 @@ mod tests {
 
     fn temp(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("volumutt-test-{}-{name}.json", std::process::id()))
+    }
+
+    #[test]
+    fn noise_reduction_is_off_at_first_and_needs_control_of_the_app() {
+        let old: Choice = serde_json::from_str(r#"{"name":"Zoom"}"#).unwrap();
+        assert!(!old.clean && old.is_plain());
+        let on = Choice { clean: true, ..old };
+        assert!(!on.is_plain() && !on.is_untouched());
+        let c: Command = serde_json::from_str(r#"{"do":"clean","app":"a","on":true}"#).unwrap();
+        assert!(matches!(c, Command::Clean { on: true, .. }));
     }
 
     #[test]

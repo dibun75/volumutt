@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+- **Reduce background noise** for one app: for calls, it keeps voices and takes away sounds such as fans and typing. It uses the
+  voice isolation that comes with macOS, runs on your Mac and is off until you switch it on.
+
 ## 0.2.0, 2027-01-01
 - AirPlay for one app: choose "AirPlay speaker…" in the app's output menu. Nothing goes over your network until you pick a
   speaker there. Sound is heard about a second later, and you choose the speaker again after you quit Volumutt.

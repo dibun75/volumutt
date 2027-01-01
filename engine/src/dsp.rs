@@ -1,5 +1,6 @@
 //! Volume and channel mapping. Pure code, safe to call on the audio thread.
 
+use crate::clean::Cleaner;
 use crate::eq::{self, Eq};
 
 /// One output buffer: `channels` interleaved channels.
@@ -178,6 +179,8 @@ pub const MAX_FRAMES: usize = 16_384;
 
 /// Everything that happens to an app's sound between the tap and the output. Starts silent.
 pub struct Chain {
+    /// Takes background noise away, if the user asked for it.
+    pub cleaner: Option<Cleaner>,
     gain: [Ramp; 2],
     leveler: Leveler,
     eq: Eq,
@@ -189,6 +192,7 @@ pub struct Chain {
 impl Chain {
     pub fn new(rate: f64) -> Self {
         Self {
+            cleaner: None,
             gain: [(); 2].map(|()| Ramp::new(0.0, rate, 20.0)),
             leveler: Leveler::new(rate),
             eq: Eq::new(rate),
@@ -218,14 +222,20 @@ impl Chain {
         for (frame, out) in input.chunks_exact(in_ch).zip(&mut self.done) {
             let l = frame[0];
             let r = if in_ch > 1 { frame[1] } else { l };
-            *out = self.leveler.run([l, r], sound.even);
+            *out = [l, r];
+        }
+        if let Some(c) = &mut self.cleaner {
+            c.run(&mut self.done[..frames]);
+        }
+        for out in &mut self.done[..frames] {
+            *out = self.leveler.run(*out, sound.even);
         }
         let shaped = self.eq.run(eq, &mut self.done[..frames]);
         for out in &mut self.done[..frames] {
             let [l, r] = *out;
             let (a, b) = (self.gain[0].next(sides[0]), self.gain[1].next(sides[1]));
             // Also while a boost that was just switched off is still fading.
-            let on = shaped || sound.boost || a > 1.0 || b > 1.0;
+            let on = shaped || self.cleaner.is_some() || sound.boost || a > 1.0 || b > 1.0;
             *out = self.limiter.run([l * a, r * b], on);
         }
         let done = &self.done[..frames];
