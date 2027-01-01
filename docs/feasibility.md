@@ -221,4 +221,8 @@ Audio path from commit 4604e0d, on the Mac mini.
 - **2026-12-31, test 5, kill:** ran 20 rounds. Arunav reported that it works fine.
 - **2026-12-31, test 2, AirPods:** ran 10 rounds. Arunav reported that it works fine. The system's Bluetooth log shows the
   disconnects.
-- Tests 1 and 3 on this version, and tests 3 and 4 on the MacBook Pro: not run yet.
+- **2026-12-31, test 3, sleep and wake (`scripts/test-sleep.sh`):** sound came back by itself after all 20 wake-ups, within
+  1.4 s on the speakers and 2.9 s on the monitor. The script says 18 of 20, because rounds 1 and 3 did not count: a network
+  packet woke the Mac after 2 to 3 s, and a round needs at least 5 s of sleep. Run with the test engine, which has the same
+  sound code as 0.1.0 and 0.1.1.
+- Test 1 on this version, and tests 3 and 4 on the MacBook Pro: not run yet.
