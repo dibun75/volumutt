@@ -229,5 +229,7 @@ Audio path from commit 4604e0d, on the Mac mini.
   missing. 0 clicks, dropouts, skipped cycles and overloads on both outputs, and no rebuild after the start. Over the last 7
   hours delay moved by 0.012 ms on the speakers and 0.13 ms on the Shokz (limit 1 ms).
   Memory rose slowly: the hourly average went from 5,890 to 6,097 KB over the last 7 hours, about 0.2 MB (limit 1 MB). The
-  overnight run on the earlier version stayed flat, so the cause still has to be found. Same test engine as in test 3.
+  overnight run on the earlier version stayed flat. Same test engine as in test 3.
+  Likely cause, and not a leak: macOS keeps notes inside our process about apps that come and go, and the Mac was in use that
+  day. In a separate trial that started 560 short-lived apps, memory rose by 0.3 MB during the first 40 and then stopped.
 - Tests 3 and 4 on the MacBook Pro: not run yet.
