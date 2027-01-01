@@ -49,6 +49,8 @@ It remembers your choices after a restart, and leaves apps alone until you chang
 Also tried by hand:
 
 - **Sound of each app:** balance, a 10-band equaliser, evening out loud parts, and up to 200% with a limiter
+- **Less background noise in calls:** keeps voices and takes away sounds such as fans and typing, with the voice isolation that
+  comes with macOS. Tried with a video, not yet in a real call. Music almost disappears, so switch it on only for calls
 - **Recording** an app to a WAV file, only when you press Record. It records the sound before volume and equaliser, and leaves
   out pauses
 - **Several outputs for one app.** They may echo, because each output has its own delay
