@@ -3,6 +3,9 @@
 ## Not released yet
 - Wherever Volumutt needs you to change something in System Settings, a button now opens the right page: for the volume keys,
   pausing Music and Spotify, opening at login, and in Check-up.
+- Settings now shows every option for each app and each output. Before, they were only in the "…" menus.
+- The output and "…" menus no longer flicker while sound plays.
+- A [guide](docs/guide.md) to every option, with a link in Settings.
 
 ## 0.1.1 beta, 2026-12-31
 - A `volumutt://` link no longer closes and reopens the Volumutt window.

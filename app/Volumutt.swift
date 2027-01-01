@@ -51,13 +51,13 @@ struct AppRow: Decodable, Equatable, Identifiable {
     let outputMissing: Bool
     var also: [Output]? = []
     var playsOn: String? = nil
-    let level: Float
+    var level: Float
     var recording: RecordingRow? = nil
 }
 
 struct RecordingRow: Decodable, Equatable {
     let path: String
-    let seconds: Double
+    var seconds: Double
     let lost: Double
     let problem: String?
 }
@@ -116,9 +116,32 @@ func take<T: Decodable>(_ s: UnsafeMutablePointer<CChar>) -> T? {
     return parse(Data(bytes: s, count: strlen(s)))
 }
 
+/// What changes many times a second. Kept out of `Mixer.view`, because a menu that is redrawn while it is open flickers.
+@MainActor
+final class Meters: ObservableObject {
+    @Published fileprivate(set) var level: [String: Float] = [:]
+    @Published fileprivate(set) var recorded: [String: Double] = [:]
+
+    /// Moves the fast numbers out of `v`.
+    fileprivate func take(from v: inout MixerView) {
+        var l: [String: Float] = [:], r: [String: Double] = [:]
+        for i in v.apps.indices {
+            l[v.apps[i].id] = v.apps[i].level
+            v.apps[i].level = 0
+            if let s = v.apps[i].recording?.seconds {
+                r[v.apps[i].id] = s
+                v.apps[i].recording?.seconds = 0
+            }
+        }
+        if l != level { level = l }
+        if r != recorded { recorded = r }
+    }
+}
+
 @MainActor
 final class Mixer: ObservableObject {
     @Published private(set) var view = MixerView()
+    let meters = Meters()
     /// What went wrong with the last command, for the user.
     @Published var problem: String?
     private var engine: OpaquePointer?
@@ -129,7 +152,8 @@ final class Mixer: ObservableObject {
 
     /// Without an engine the interface shows `demo`, for screenshots.
     init(demo: MixerView? = nil) {
-        if let demo {
+        if var demo {
+            meters.take(from: &demo)
             view = demo
             return
         }
@@ -164,7 +188,9 @@ final class Mixer: ObservableObject {
 
     private func refresh() {
         guard let e = engine else { return }
-        if let v: MixerView = take(vm_view(e)), v != view { view = v }
+        guard var v: MixerView = take(vm_view(e)) else { return }
+        meters.take(from: &v)
+        if v != view { view = v }
     }
 
     func setVolume(_ app: AppRow, _ v: Float) {
@@ -309,8 +335,9 @@ final class Mixer: ObservableObject {
 
     func stopRecording(_ app: AppRow) {
         guard let r = app.recording else { return }
+        let seconds = meters.recorded[app.id] ?? 0
         command("stop_recording", ["app": app.id])
-        if r.seconds > 0 { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: r.path)]) }
+        if seconds > 0 { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: r.path)]) }
     }
 
     func toggleMic() { command("mute_mic") }
@@ -358,7 +385,9 @@ enum Icons {
 }
 
 struct LevelMeter: View {
-    let level: Float
+    let app: String
+    @ObservedObject var meters: Meters
+    private var level: Float { meters.level[app] ?? 0 }
 
     /// -60 dB is empty, 0 dB is full.
     private var share: CGFloat {
@@ -374,6 +403,16 @@ struct LevelMeter: View {
         }
         .frame(height: 3)
         .accessibilityHidden(true)
+    }
+}
+
+struct RecordedTime: View {
+    let app: String
+    @ObservedObject var meters: Meters
+
+    var body: some View {
+        Text("Recording " + Duration.seconds(meters.recorded[app] ?? 0).formatted(.time(pattern: .hourMinuteSecond)))
+            .monospacedDigit()
     }
 }
 
@@ -427,12 +466,11 @@ struct AppRowView: View {
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         .frame(width: 36, alignment: .trailing)
                 }
-                LevelMeter(level: app.level)
+                LevelMeter(app: app.id, meters: mixer.meters)
                 if let r = app.recording {
                     HStack(spacing: 6) {
                         Image(systemName: "record.circle.fill").foregroundStyle(.red).accessibilityHidden(true)
-                        Text("Recording " + Duration.seconds(r.seconds).formatted(.time(pattern: .hourMinuteSecond)))
-                            .monospacedDigit()
+                        RecordedTime(app: app.id, meters: mixer.meters)
                         Spacer()
                         Button("Stop") { mixer.stopRecording(app) }
                     }
@@ -455,15 +493,12 @@ struct AppRowView: View {
 
     private var moreMenu: some View {
         Menu {
-            Toggle("Even out loudness", isOn: Binding(
-                get: { app.even == true }, set: { mixer.command("even", ["app": app.id, "on": $0]) }))
+            AppSwitch(.even, app, mixer)
             Toggle("Show balance", isOn: $showsMore)
             Toggle("Show equaliser", isOn: $showsEq)
-            Toggle("Allow up to 200%", isOn: Binding(
-                get: { app.boost == true }, set: { mixer.command("boost", ["app": app.id, "on": $0]) }))
+            AppSwitch(.boost, app, mixer)
             if app.recording == nil { Button("Record…") { mixer.record(app) } }
-            Toggle("Pin to the top", isOn: Binding(
-                get: { app.pinned == true }, set: { mixer.command("pin", ["app": app.id, "on": $0]) }))
+            AppSwitch(.pin, app, mixer)
             Button("Ignore this app") { mixer.command("ignore", ["app": app.id, "on": true]) }
             Button("Back to normal") { mixer.command("reset_app", ["app": app.id]) }
         } label: {
@@ -503,6 +538,36 @@ struct AppRowView: View {
 
     private func choice(_ name: String, _ uid: String?) -> some View {
         Toggle(name, isOn: Binding(get: { app.output?.uid == uid }, set: { _ in mixer.setOutput(app, uid) }))
+    }
+}
+
+/// One on-off option of an app, for its menu and for Settings.
+struct AppSwitch: View {
+    enum Kind: String { case even, boost, pin }
+    let kind: Kind
+    let app: AppRow
+    let mixer: Mixer
+
+    init(_ kind: Kind, _ app: AppRow, _ mixer: Mixer) { (self.kind, self.app, self.mixer) = (kind, app, mixer) }
+
+    private var name: String {
+        switch kind {
+        case .even: "Even out loudness"
+        case .boost: "Allow up to 200%"
+        case .pin: "Pin to the top"
+        }
+    }
+
+    private var on: Bool {
+        switch kind {
+        case .even: app.even == true
+        case .boost: app.boost == true
+        case .pin: app.pinned == true
+        }
+    }
+
+    var body: some View {
+        Toggle(name, isOn: Binding(get: { on }, set: { mixer.command(kind.rawValue, ["app": app.id, "on": $0]) }))
     }
 }
 
@@ -825,22 +890,11 @@ struct OutputsPage: View {
                                 name = o.name
                                 renaming = o
                             }
-                            if o.volume != nil {
-                                Toggle("Limit the volume", isOn: Binding(
-                                    get: { o.max != nil },
-                                    set: { limit(o, $0 ? Swift.max(o.volume ?? 1, 0.1) : nil) }))
-                            }
+                            OutputSwitches(o: o, mixer: mixer)
                             Toggle("Show equaliser", isOn: Binding(
                                 get: { eqOpen.contains(o.uid) },
                                 set: { if $0 { eqOpen.insert(o.uid) } else { eqOpen.remove(o.uid) } }))
-                            if o.volume == nil {
-                                Toggle("Add a volume slider", isOn: Binding(
-                                    get: { o.soft != nil }, set: { mixer.setSoft(o.uid, $0 ? 1 : nil) }))
-                            }
                             Button("Import headphone correction…") { mixer.importCorrection(o) }
-                            Toggle("Hide from menus", isOn: Binding(
-                                get: { o.hidden == true },
-                                set: { mixer.command("hide_output", ["uid": o.uid, "on": $0]) }))
                         } label: {
                             Image(systemName: "ellipsis.circle")
                         }
@@ -851,37 +905,7 @@ struct OutputsPage: View {
                     if eqOpen.contains(o.uid) {
                         BandsView(bands: o.eq ?? Bands()) { mixer.setBands(output: o.uid, $0) }
                     }
-                    if o.volume == nil, let v = o.soft {
-                        HStack {
-                            Text("Volume").font(.caption)
-                            Slider(value: Binding(get: { v }, set: { mixer.setSoft(o.uid, $0) }), in: 0...1)
-                                .controlSize(.small).frame(width: 180)
-                                .accessibilityLabel("Volume of \(o.name)")
-                            Text("\(Int((v * 100).rounded()))%").font(.caption).monospacedDigit()
-                        }
-                        VolumeKeysToggle()
-                        Text("Works on apps, not on macOS alert sounds or ignored apps. An app can be loud for a moment when it first plays.")
-                            .font(.caption2).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let c = o.correction {
-                        HStack {
-                            Toggle("Correction: \(c.name)", isOn: Binding(
-                                get: { c.on }, set: { mixer.command("use_correction", ["uid": o.uid, "on": $0]) }))
-                                .toggleStyle(.checkbox)
-                            Button("Remove") { mixer.command("remove_correction", ["uid": o.uid]) }
-                        }
-                        .font(.caption).controlSize(.small)
-                    }
-                    if let m = o.max {
-                        HStack {
-                            Text("Never above").font(.caption)
-                            Slider(value: Binding(get: { m }, set: { limit(o, $0) }), in: 0.05...1)
-                                .controlSize(.small).frame(width: 180)
-                                .accessibilityLabel("Highest volume of \(o.name)")
-                            Text("\(Int((m * 100).rounded()))%").font(.caption).monospacedDigit()
-                        }
-                    }
+                    OutputControls(o: o, mixer: mixer)
                     let apps = view.playing(on: o).map(\.name)
                     Text(apps.isEmpty ? "Nothing is playing here" : "Playing: " + apps.joined(separator: ", "))
                         .font(.caption).foregroundStyle(.secondary)
@@ -904,10 +928,159 @@ struct OutputsPage: View {
     }
 }
 
-extension OutputsPage {
+extension Mixer {
     /// `nil` takes the limit away.
-    private func limit(_ o: Output, _ to: Float?) {
-        mixer.command("limit_output", to.map { ["uid": o.uid, "to": $0] } ?? ["uid": o.uid])
+    func limit(_ o: Output, _ to: Float?) {
+        command("limit_output", to.map { ["uid": o.uid, "to": $0] } ?? ["uid": o.uid])
+    }
+}
+
+/// The on-off options of an output, for its menu and for Settings.
+struct OutputSwitches: View {
+    let o: Output
+    let mixer: Mixer
+
+    var body: some View {
+        if o.volume != nil {
+            Toggle("Limit the volume", isOn: Binding(
+                get: { o.max != nil }, set: { mixer.limit(o, $0 ? Swift.max(o.volume ?? 1, 0.1) : nil) }))
+        } else {
+            Toggle("Add a volume slider", isOn: Binding(
+                get: { o.soft != nil }, set: { mixer.setSoft(o.uid, $0 ? 1 : nil) }))
+        }
+        Toggle("Hide from menus", isOn: Binding(
+            get: { o.hidden == true }, set: { mixer.command("hide_output", ["uid": o.uid, "on": $0]) }))
+    }
+}
+
+/// The sliders and the correction of an output, as far as they are turned on.
+struct OutputControls: View {
+    let o: Output
+    let mixer: Mixer
+
+    var body: some View {
+        if o.volume == nil, let v = o.soft {
+            HStack {
+                Text("Volume").font(.caption)
+                Slider(value: Binding(get: { v }, set: { mixer.setSoft(o.uid, $0) }), in: 0...1)
+                    .controlSize(.small).frame(width: 180)
+                    .accessibilityLabel("Volume of \(o.name)")
+                Text("\(Int((v * 100).rounded()))%").font(.caption).monospacedDigit()
+            }
+            VolumeKeysToggle()
+            Text("Works on apps, not on macOS alert sounds or ignored apps. An app can be loud for a moment when it first plays.")
+                .font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let c = o.correction {
+            HStack {
+                Toggle("Correction: \(c.name)", isOn: Binding(
+                    get: { c.on }, set: { mixer.command("use_correction", ["uid": o.uid, "on": $0]) }))
+                    .toggleStyle(.checkbox)
+                Button("Remove") { mixer.command("remove_correction", ["uid": o.uid]) }
+            }
+            .font(.caption).controlSize(.small)
+        }
+        if let m = o.max {
+            HStack {
+                Text("Never above").font(.caption)
+                Slider(value: Binding(get: { m }, set: { mixer.limit(o, $0) }), in: 0.05...1)
+                    .controlSize(.small).frame(width: 180)
+                    .accessibilityLabel("Highest volume of \(o.name)")
+                Text("\(Int((m * 100).rounded()))%").font(.caption).monospacedDigit()
+            }
+        }
+    }
+}
+
+/// Everything in the "…" menu of an app, in the open.
+struct AppOptions: View {
+    @ObservedObject var mixer: Mixer
+    @State private var picked = ""
+
+    var body: some View {
+        let apps = mixer.view.apps.filter { $0.ignored != true }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Options for each app").font(.headline)
+            if let app = apps.first(where: { $0.id == picked }) ?? apps.first {
+                Picker("App", selection: Binding(get: { app.id }, set: { picked = $0 })) {
+                    ForEach(apps) { Text($0.name).tag($0.id) }
+                }
+                .fixedSize()
+                AppSwitch(.even, app, mixer)
+                Note("Turns loud parts down, for films and podcasts. It never makes anything louder.")
+                AppSwitch(.boost, app, mixer)
+                Note("For apps that are too quiet. A limiter holds back the loudest peaks.")
+                AppSwitch(.pin, app, mixer)
+                Note("Keeps the app at the top of the list, even while it is closed.")
+                Text("Balance")
+                BalanceSlider(app: app, mixer: mixer).frame(maxWidth: 300)
+                BandsView(bands: app.eq ?? Bands()) { mixer.setBands(app: app.id, $0) }.id(app.id)
+                HStack {
+                    if app.running, app.recording == nil { Button("Record…") { mixer.record(app) } }
+                    if app.recording != nil { Button("Stop recording") { mixer.stopRecording(app) } }
+                    Button("Ignore this app") { mixer.command("ignore", ["app": app.id, "on": true]) }
+                    Button("Back to normal") { mixer.command("reset_app", ["app": app.id]) }
+                }
+                .controlSize(.small)
+                Note("An ignored app plays as if Volumutt weren't there. You can undo that under Apps.")
+            } else {
+                Note("Apps appear here when they make a sound.")
+            }
+        }
+        .toggleStyle(.checkbox)
+    }
+}
+
+/// Everything in the "…" menu of an output, in the open.
+struct OutputOptions: View {
+    @ObservedObject var mixer: Mixer
+    @State private var picked = ""
+    @State private var name = ""
+
+    var body: some View {
+        let outputs = mixer.view.outputs
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Options for each output").font(.headline)
+            if let o = outputs.first(where: { $0.uid == picked })
+                ?? outputs.first(where: { $0.uid == mixer.view.defaultOutput }) ?? outputs.first {
+                Picker("Output", selection: Binding(get: { o.uid }, set: { picked = $0 })) {
+                    ForEach(outputs) { Text($0.name).tag($0.uid) }
+                }
+                .fixedSize()
+                HStack {
+                    TextField("New name", text: $name).frame(width: 220).onSubmit { rename(o) }
+                    Button("Rename") { rename(o) }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if let s = o.systemName, s != o.name {
+                        Button("Use the name from macOS") { mixer.command("rename_output", ["uid": o.uid, "name": ""]) }
+                    }
+                }
+                .controlSize(.small)
+                OutputSwitches(o: o, mixer: mixer)
+                OutputControls(o: o, mixer: mixer)
+                BandsView(bands: o.eq ?? Bands()) { mixer.setBands(output: o.uid, $0) }.id(o.uid)
+                Button("Import headphone correction…") { mixer.importCorrection(o) }.controlSize(.small)
+                Note("Names and hiding only change Volumutt, not macOS.")
+            } else {
+                Note("No output found.")
+            }
+        }
+        .toggleStyle(.checkbox)
+    }
+
+    private func rename(_ o: Output) {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        if !n.isEmpty, mixer.command("rename_output", ["uid": o.uid, "name": n]) { name = "" }
+    }
+}
+
+/// A small explanation under a setting.
+struct Note: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -1060,11 +1233,17 @@ struct SettingsPage: View {
         DuckSetting(mixer: mixer)
         AutoPauseSetting()
         ShortcutSettings()
+        Divider()
+        AppOptions(mixer: mixer)
+        Divider()
+        OutputOptions(mixer: mixer)
+        Divider()
         Button("Reset all apps…") { asking = true }
             .confirmationDialog("Put every app back to full volume on the default output?", isPresented: $asking) {
                 Button("Reset all apps", role: .destructive) { mixer.command("reset_sound") }
             }
         Divider()
+        SwiftUI.Link("Read the guide", destination: URL(string: "https://github.com/dibun75/volumutt/blob/main/docs/guide.md")!)
         Text("Volumutt \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
         Text("Sound never leaves this Mac. Volumutt makes no network connections, and records only when you press Record.")
             .font(.caption).foregroundStyle(.secondary)
@@ -1153,12 +1332,12 @@ struct VolumuttApp: App {
     }
 }
 
-/// `--snapshot STATE.json OUT.png [PAGE]` draws the panel, or a page of the window, from made-up state. No engine runs.
+/// `--snapshot STATE.json OUT.png [PAGE [HEIGHT]]` draws the panel, or a page of the window, from made-up state. No engine runs.
 @MainActor
-func snapshot(_ state: String, _ out: String, _ page: String?) -> Bool {
+func snapshot(_ state: String, _ out: String, _ page: String?, _ height: Double) -> Bool {
     guard let json = FileManager.default.contents(atPath: state), let demo: MixerView = parse(json) else { return false }
     let mixer = Mixer(demo: demo)
-    let root = page.flatMap(Page.init(rawValue:)).map { AnyView(MainWindow(mixer: mixer, page: $0).frame(width: 720, height: 480)) }
+    let root = page.flatMap(Page.init(rawValue:)).map { AnyView(MainWindow(mixer: mixer, page: $0).frame(width: 720, height: height)) }
         ?? AnyView(Panel(mixer: mixer))
     let host = NSHostingView(rootView: root.background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
@@ -1185,7 +1364,7 @@ enum Main {
         let a = CommandLine.arguments
         if a.count >= 4, a[1] == "--snapshot" {
             _ = NSApplication.shared
-            exit(snapshot(a[2], a[3], a.count > 4 ? a[4] : nil) ? 0 : 1)
+            exit(snapshot(a[2], a[3], a.count > 4 ? a[4] : nil, a.count > 5 ? Double(a[5]) ?? 480 : 480) ? 0 : 1)
         }
         if a.count == 2, a[1] == "doctor" {
             exit(doctor() ? 0 : 1)

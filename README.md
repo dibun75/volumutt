@@ -46,24 +46,24 @@ Tried by hand on one Mac mini:
 
 It remembers your choices after a restart, and leaves apps alone until you change something.
 
+Also tried by hand:
+
+- **Sound of each app:** balance, a 10-band equaliser, evening out loud parts, and up to 200% with a limiter
+- **Recording** an app to a WAV file, only when you press Record. It records the sound before volume and equaliser, and leaves
+  out pauses
+- **Several outputs for one app.** They may echo, because each output has its own delay
+- **A volume limit,** for outputs that have their own volume
+- **Scenes** that save and restore your setup
+- **Keyboard shortcuts,** actions for the Shortcuts app and `volumutt:` links
+- **Pausing Music and Spotify** during calls. macOS asks for permission for each
+
+[The guide](docs/guide.md) explains every option and where to find it.
+
 ## New, not yet tried by hand
 These pass automated tests where a test is possible, but nobody has checked them by ear or by clicking through them yet.
 
-**Sound**
-- Balance, up to 200% with a limiter, and evening out loud and quiet parts, for each app
-- A 10-band equaliser for each app and output, and headphone correction from a file you choose
-- Recording an app to a WAV file, only when you press Record. It records the sound before volume and equaliser, and leaves
-  out pauses
-
-**Outputs**
-- Several outputs for one app. They may echo, because each output has its own delay
-- A volume limit, for outputs that have their own volume
+- Headphone correction from a file you choose
 - An order of preferred outputs, and renaming or hiding them
-
-**Control**
-- Scenes that save and restore your setup
-- Keyboard shortcuts, actions for the Shortcuts app and `volumutt:` links
-- Pausing Music and Spotify during calls. macOS asks for permission for each
 - Pinning and ignoring apps
 
 ## What it can't do
