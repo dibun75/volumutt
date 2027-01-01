@@ -2,7 +2,7 @@
 <h1 align="center">Volumutt</h1>
 <p align="center">Every app on its own leash.</p>
 <p align="center">
-<a href="https://github.com/dibun75/volumutt/releases/latest"><b>Download the beta</b></a> &nbsp;
+<a href="https://github.com/dibun75/volumutt/releases/latest"><b>Download</b></a> &nbsp;
 <a href="https://dibun75.github.io/volumutt/">Website</a> &nbsp;
 <a href="CHANGELOG.md">Changelog</a> &nbsp;
 <a href="https://github.com/dibun75/volumutt/issues">Report a problem</a>
@@ -14,7 +14,7 @@ music to the speakers and a call to your headset.
 
 ![The Volumutt window with a volume slider and an output menu for each app](docs/images/window.png)
 
-> **This is a beta.** On one Mac mini, two apps played on two outputs for 8 hours without a dropout, and sound came back by
+> **What has been tested:** On one Mac mini, two apps played on two outputs for 8 hours without a dropout, and sound came back by
 > itself after each of 20 wake-ups from sleep, 18 of them long enough to count. Not tested yet: any MacBook, and the features
 > listed under "not yet tried by hand". Every result, including the bad ones, is in
 > [docs/feasibility.md](docs/feasibility.md).
