@@ -578,6 +578,8 @@ struct MicButton: View {
 
 struct LoginToggle: View {
     @State private var on = SMAppService.mainApp.status == .enabled
+    /// Turned on here, but switched off under Login Items in System Settings.
+    @State private var blocked = SMAppService.mainApp.status == .requiresApproval
 
     var body: some View {
         Toggle("Open at login", isOn: $on)
@@ -589,7 +591,13 @@ struct LoginToggle: View {
                 } catch {
                     on = SMAppService.mainApp.status == .enabled
                 }
+                blocked = SMAppService.mainApp.status == .requiresApproval
             }
+        if blocked {
+            Text("Turn Volumutt on under Login Items in System Settings.")
+                .font(.caption).foregroundStyle(.orange)
+            Button("Open System Settings") { SMAppService.openSystemSettingsLoginItems() }.controlSize(.small)
+        }
     }
 }
 
@@ -1004,7 +1012,10 @@ struct CheckupPage: View {
                 Image(systemName: f.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(f.ok ? Color.green : Color.orange)
                     .accessibilityLabel(f.ok ? "Fine" : "Needs a look")
-                Text(f.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(f.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    if !f.ok, f.text.hasPrefix("Permission:") { SettingsButton(page: .audio) }
+                }
             }
         }
         Button("Check again") { found = Mixer.examine() }
