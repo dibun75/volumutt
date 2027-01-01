@@ -67,7 +67,6 @@ These pass automated tests where a test is possible, but nobody has checked them
 - Headphone correction from a file you choose
 - An order of preferred outputs, and renaming or hiding them
 - Pinning and ignoring apps
-- An app going back to its AirPlay speaker by itself after a short break in the network
 
 ## What it can't do
 - Use two AirPlay speakers for two different apps, or match a video to an AirPlay speaker

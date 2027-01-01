@@ -31,7 +31,7 @@ On 2027-01-01, from a Mac mini with macOS 27.3 to a MacBook Pro as the speaker, 
 | Choosing the speaker, volume, listening for gaps | Fine by ear |
 | Wi-Fi off on the MacBook, without our own check | The music came back on the Mac mini after 2 minutes |
 | The same with our check | Back after 5 to 7 seconds |
-| Going back to the speaker by itself when Wi-Fi returns | Not seen yet |
+| Going back to the speaker by itself after a break of about 16 seconds | About 2 seconds after the network recovered, seen once in the Mac's log |
 | Other speakers, such as a HomePod or a TV | Not tested |
 
 `volumutt-airplay --check` inside the app says whether the calls exist on your Mac. To test everything except the speaker,
