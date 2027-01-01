@@ -12,7 +12,7 @@
 Your Mac has one volume for everything. Volumutt gives each app its own: turn down the browser, mute a noisy app, or send
 music to the speakers and a call to your headset.
 
-![The Volumutt window with a volume slider and an output menu for each app](docs/images/window.png)
+![The Volumutt window: Firefox on the default output, Google Chrome on a monitor and Music on an AirPlay speaker, each with its own slider](docs/images/window.png)
 
 > **What has been tested:** On one Mac mini, two apps played on two outputs for 8 hours without a dropout, and sound came back by
 > itself after each of 20 wake-ups from sleep, 18 of them long enough to count. Not tested yet: any MacBook, and the features

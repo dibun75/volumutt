@@ -485,7 +485,9 @@ struct AppRowView: View {
                 if showsEq { BandsView(bands: app.eq ?? Bands()) { mixer.setBands(app: app.id, $0) } }
                 if showsMore || (app.balance ?? 0) != 0 { BalanceSlider(app: app, mixer: mixer) }
                 if let o = app.output, app.outputMissing {
-                    Text("\(o.name) not connected. Using \(standIn) until it returns.")
+                    Text(o.uid == "airplay"
+                        ? "No answer from the AirPlay speaker. Using \(standIn). If it doesn't return by itself, choose it again under AirPlay speaker…"
+                        : "\(o.name) not connected. Using \(standIn) until it returns.")
                         .font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1369,7 +1371,12 @@ func snapshot(_ state: String, _ out: String, _ page: String?, _ height: Double)
     window.setContentSize(host.fittingSize)
     host.layoutSubtreeIfNeeded()
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
-    guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+    // Twice as sharp, as on a Retina screen.
+    let (w, h) = (Int(host.bounds.width) * 2, Int(host.bounds.height) * 2)
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
+                                     hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+    else { return false }
+    rep.size = host.bounds.size
     host.cacheDisplay(in: host.bounds, to: rep)
     return FileManager.default.createFile(atPath: out, contents: rep.representation(using: .png, properties: [:]))
 }

@@ -1,5 +1,8 @@
 # Changelog
 
+## Not released yet
+- When an AirPlay speaker is gone, the app now says how to choose it again.
+
 ## 0.3.0, 2027-01-01
 - **Reduce background noise** for one app: for calls, it keeps voices and takes away sounds such as fans and typing. It uses the
   voice isolation that comes with macOS, runs on your Mac and is off until you switch it on.
