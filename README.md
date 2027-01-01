@@ -14,10 +14,10 @@ music to the speakers and a call to your headset.
 
 ![The Volumutt window with a volume slider and an output menu for each app](docs/images/window.png)
 
-> **This is a beta.** On one Mac mini, sound came back by itself after each of 20 wake-ups from sleep, 18 of them long enough
-> to count. An 8-hour run without a dropout also passed there, but on an earlier version. Not tested on this version yet: 8
-> hours of playing, any MacBook, and the features listed under "not yet tried by hand". Every result, including the bad
-> ones, is in [docs/feasibility.md](docs/feasibility.md).
+> **This is a beta.** On one Mac mini, two apps played on two outputs for 8 hours without a dropout, and sound came back by
+> itself after each of 20 wake-ups from sleep, 18 of them long enough to count. Not tested yet: any MacBook, and the features
+> listed under "not yet tried by hand". Every result, including the bad ones, is in
+> [docs/feasibility.md](docs/feasibility.md).
 
 ## Install
 You need an Apple silicon Mac with macOS 14.2 or later.

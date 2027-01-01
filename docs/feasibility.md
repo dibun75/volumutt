@@ -225,4 +225,9 @@ Audio path from commit 4604e0d, on the Mac mini.
   1.4 s on the speakers and 2.9 s on the monitor. The script says 18 of 20, because rounds 1 and 3 did not count: a network
   packet woke the Mac after 2 to 3 s, and a round needs at least 5 s of sleep. Run with the test engine, which has the same
   sound code as 0.1.0 and 0.1.1.
-- Test 1 on this version, and tests 3 and 4 on the MacBook Pro: not run yet.
+- **2027-01-01, test 1, 8 hours, speakers and Shokz: passed, with one thing to look into.** 480 rows from 11:39 to 19:39, none
+  missing. 0 clicks, dropouts, skipped cycles and overloads on both outputs, and no rebuild after the start. Over the last 7
+  hours delay moved by 0.012 ms on the speakers and 0.13 ms on the Shokz (limit 1 ms).
+  Memory rose slowly: the hourly average went from 5,890 to 6,097 KB over the last 7 hours, about 0.2 MB (limit 1 MB). The
+  overnight run on the earlier version stayed flat, so the cause still has to be found. Same test engine as in test 3.
+- Tests 3 and 4 on the MacBook Pro: not run yet.
