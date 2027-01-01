@@ -522,10 +522,25 @@ struct BalanceSlider: View {
     }
 }
 
-struct PermissionNote: View {
-    private let settings = URL(
-        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+/// A page of System Settings > Privacy & Security.
+enum PrivacyPage: String {
+    case audio = "Privacy_ScreenCapture", inputMonitoring = "Privacy_ListenEvent", automation = "Privacy_Automation"
 
+    @MainActor func open() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?" + rawValue)!)
+    }
+}
+
+/// Opens the right page, so nobody has to look for it.
+struct SettingsButton: View {
+    let page: PrivacyPage
+
+    var body: some View {
+        Button("Open System Settings") { page.open() }.controlSize(.small)
+    }
+}
+
+struct PermissionNote: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Volumutt can't hear your apps yet", systemImage: "exclamationmark.triangle.fill")
@@ -533,7 +548,7 @@ struct PermissionNote: View {
             Text("If something is playing now, allow Volumutt under System Audio Recording, then open it again. Until then your apps play as usual. Sound never leaves this Mac.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Open System Settings") { NSWorkspace.shared.open(settings) }.controlSize(.small)
+            SettingsButton(page: .audio)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -89,6 +89,7 @@ struct AutoPauseSetting: View {
                 let names = auto.refused.compactMap { AutoPause.players[$0] }.sorted().joined(separator: " and ")
                 Text("Allow Volumutt to control \(names) under Automation in System Settings.")
                     .font(.caption).foregroundStyle(.orange)
+                SettingsButton(page: .automation)
             }
         }
     }

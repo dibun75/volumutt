@@ -42,6 +42,7 @@ Tried by hand on one Mac mini:
 | **Clean start** | An app you turned down opens at that volume. Needs macOS 26 or later, and Safari can still be loud for a moment |
 | **Quieter during calls** | Other apps drop to a lower volume during a call, if you turn it on. Other tabs of the browser that has the call stay as they are |
 | **Microphone switch** | Mutes all microphones at once |
+| **Monitor volume** | A volume slider for monitors that have none. Using the volume keys for it needs the Input Monitoring permission |
 
 It remembers your choices after a restart, and leaves apps alone until you change something.
 
@@ -56,7 +57,6 @@ These pass automated tests where a test is possible, but nobody has checked them
 
 **Outputs**
 - Several outputs for one app. They may echo, because each output has its own delay
-- A volume slider for monitors that have none. Using the volume keys for it needs the Input Monitoring permission
 - A volume limit, for outputs that have their own volume
 - An order of preferred outputs, and renaming or hiding them
 

@@ -25,7 +25,12 @@ final class VolumeKeys: ObservableObject {
         self.on = on
         UserDefaults.standard.set(on, forKey: "volumeKeys")
         if on {
-            if !CGPreflightListenEventAccess() { CGRequestListenEventAccess() }
+            if !CGPreflightListenEventAccess() {
+                // macOS asks only once, with its own button to System Settings. After that, we open the page ourselves.
+                let asked = UserDefaults.standard.bool(forKey: "askedForKeys")
+                UserDefaults.standard.set(true, forKey: "askedForKeys")
+                if !CGRequestListenEventAccess(), asked { PrivacyPage.inputMonitoring.open() }
+            }
             listen()
         } else {
             stop()
@@ -80,6 +85,7 @@ struct VolumeKeysToggle: View {
                 Text("Allow Volumutt under Input Monitoring in System Settings, then open it again. It only listens for the volume keys.")
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+                SettingsButton(page: .inputMonitoring)
             }
         }
     }

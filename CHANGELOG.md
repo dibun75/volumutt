@@ -1,5 +1,8 @@
 # Changelog
 
+## Not released yet
+- When the volume keys or pausing Music and Spotify need a permission, a button opens the right page of System Settings.
+
 ## 0.1.1 beta, 2026-12-31
 - A `volumutt://` link no longer closes and reopens the Volumutt window.
 - Muting an app no longer moves the rows below it.
