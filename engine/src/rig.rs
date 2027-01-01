@@ -389,6 +389,82 @@ pub fn mix() -> Res<ExitCode> {
     })
 }
 
+/// Sends a tone through a route to the AirPlay helper, which plays nothing in this test. Then ends the helper, as if the
+/// speaker were gone, and looks where the app goes.
+pub fn airplay(args: &[String]) -> Res<ExitCode> {
+    use volumutt_engine::airplay::{AirPlay, UID};
+    use volumutt_engine::engine::{Hearing, RouteShared};
+    if !ready()? {
+        return Ok(ExitCode::FAILURE);
+    }
+    let seconds: u64 = opt(args, "--seconds").unwrap_or("30").parse()?;
+    let air = Arc::new(AirPlay::new(
+        Some(need(args, "--helper")?.into()),
+        &["--silent"],
+    ));
+    air.open()?;
+    let hearing = Arc::new(Hearing::default());
+    hearing.trusted.store(true, Relaxed);
+    let engine = Engine::start_with(hearing, air.clone(), Box::new(say));
+    let tone = helper(&strings(&["tone", "--freq", "440"]), Stdio::null())?;
+    let pid = tone.0.id() as i32;
+    wait_for_process(pid)?;
+    let shared = Arc::new(RouteShared::default());
+    let spec = RouteSpec {
+        app: App::Pid(pid),
+        output: Some(UID.into()),
+        fallback: Vec::new(),
+        beside: None,
+        // The tone is very quiet already. This makes it silent when it moves to the Mac's own output at the end.
+        volume: 0.01,
+        hush: Vec::new(),
+        control: true,
+        check: None,
+    };
+    engine.set(0, spec, &shared);
+    let mut eye = Eye::new(&shared);
+    let there = eye.wait_clean(Some(UID), Duration::from_secs(10));
+    println!("{} reached the helper: {there:?}", clock());
+    if there.is_none() {
+        println!("RESULT: FAILED, the helper says {:?}", air.status());
+        return Ok(ExitCode::FAILURE);
+    }
+    let (mut least, mut most) = (f64::MAX, 0f64);
+    for i in 0..seconds {
+        std::thread::sleep(Duration::from_secs(1));
+        let s = air.status();
+        let Some((_, w)) = s.waiting.first() else {
+            println!("{} nothing is waiting: {s:?}", clock());
+            continue;
+        };
+        // The first seconds still settle.
+        if i >= 3 {
+            (least, most) = (least.min(*w), most.max(*w));
+        }
+        if i % 10 == 9 {
+            println!("{} waiting {w:.3} s, gaps {}", clock(), s.gaps);
+        }
+    }
+    let gaps = air.status().gaps;
+    println!("waiting between {least:.3} and {most:.3} s, gaps {gaps}");
+    air.tend(false);
+    let back = eye.wait_clean(None, Duration::from_secs(10));
+    let to = eye.device();
+    println!("speaker gone: plays on {to:?} after {back:?}");
+    let ok = there.is_some()
+        && gaps == 0
+        && least > 0.3
+        && most < 1.6
+        && back.is_some()
+        && to.is_some_and(|u| u != UID);
+    println!("RESULT: {}", if ok { "passed" } else { "FAILED" });
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

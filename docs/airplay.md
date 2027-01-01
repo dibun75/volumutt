@@ -1,22 +1,29 @@
-# Can one app go to an AirPlay speaker?
+# How AirPlay for one app works
 
-**Not with Apple's public interfaces, so Volumutt has no AirPlay button.** Checked on 2026-12-30 in the macOS 27.3 SDK
-headers. This is what the headers say. Nothing was tried with a real AirPlay speaker.
+macOS has no public way for an app like Volumutt to send one other app to an AirPlay speaker. Core Audio shows an AirPlay
+output only while the whole Mac plays there.
 
-| Way | Why it doesn't work |
+So Volumutt starts a small program of its own, `app/airplay/main.m`, when you choose "AirPlay speaker…". It plays the app's sound
+with Apple's `AVSampleBufferAudioRenderer` and shows Apple's AirPlay button. Joining the two needs four calls that Apple doesn't
+document:
+
+| Call | For |
 |---|---|
-| Core Audio, which Volumutt plays through | It has a label for AirPlay devices (`kAudioDeviceTransportTypeAirPlay`: "AudioDevices connected via AirPlay"). We found no call that finds or connects a speaker. |
-| Apple's AirPlay button, `AVRoutePickerView` | It routes "Media from an AVPlayer, or from an AVSampleBufferAudioRenderer on iOS and tvOS". On the Mac that leaves `AVPlayer`, which plays files and streams, not live sound from another app. |
-| Speaking the AirPlay protocol ourselves | Apple doesn't publish it for this use. It would also need network connections, and Volumutt makes none. |
+| `outputContext` of the renderer | Where the renderer plays |
+| `ID` and `outputDevices` of that context | Its name, and the speaker chosen for it |
+| `setOutputContextID:` of the button | Makes the button change that, and not the Mac's output |
 
-## Still to try
-Choose an AirPlay speaker as the Mac's output in Control Centre. If Core Audio then lists it, it should show up in
-Volumutt's output menus while it is connected. That would send all other sound there too, unless those apps are set to
-another output. This is test 6 in [feasibility.md](feasibility.md).
+- **If a macOS update changes them,** the program notices that a call is missing and says so. If it crashes, Volumutt goes on
+  and the app plays on the Mac.
+- **No speaker, no sound from it.** Without a chosen speaker it takes no sound, or the app would be heard twice.
+- **Delay:** one second of sound waits at the speaker. The clocks of the Mac and the speaker differ a little, so Volumutt plays
+  up to 0.05% faster or slower to keep it at about a second.
+- **The network:** macOS connects to the speaker and sends the sound. Nothing goes anywhere before you choose one.
 
-## To repeat
+`volumutt-airplay --check` inside the app says whether the calls exist on your Mac. To test everything except the speaker,
+without hearing anything:
 ```
-cd "$(xcrun --show-sdk-path)/System/Library/Frameworks"
-grep -n "AirPlay" CoreAudio.framework/Headers/*.h
-grep -n "@discussion" AVKit.framework/Headers/AVRoutePickerView.h
+scripts/build.sh && scripts/build-app.sh
+scripts/engine.sh airplay --seconds 30 \
+  --helper "$PWD/build/Volumutt.app/Contents/Helpers/Volumutt AirPlay.app/Contents/MacOS/volumutt-airplay"
 ```

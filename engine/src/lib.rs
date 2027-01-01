@@ -1,3 +1,4 @@
+pub mod airplay;
 pub mod apps;
 pub mod doctor;
 pub mod dsp;

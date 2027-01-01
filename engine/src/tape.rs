@@ -68,8 +68,13 @@ impl Tape {
         self.lost.fetch_add((frames - fits) as u64, Relaxed);
     }
 
+    /// Whether [`put`](Self::put) takes sound.
+    pub fn switch(&self, on: bool) {
+        self.on.store(on, Release);
+    }
+
     /// Moves everything that is waiting to `into`, and returns its sample rate.
-    fn take(&self, into: &mut Vec<u8>) -> u32 {
+    pub fn take(&self, into: &mut Vec<u8>) -> u32 {
         into.clear();
         let put = self.put.load(Acquire);
         let mut at = self.taken.load(Relaxed);

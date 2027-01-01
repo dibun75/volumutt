@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+- AirPlay for one app: choose "AirPlay speaker…" in the app's output menu. Nothing goes over your network until you pick a
+  speaker there. Sound is heard about a second later, and you choose the speaker again after you quit Volumutt.
+
 ## 0.1.2 beta, 2027-01-01
 - Wherever Volumutt needs you to change something in System Settings, a button now opens the right page: for the volume keys,
   pausing Music and Spotify, opening at login, and in Check-up.

@@ -67,13 +67,14 @@ These pass automated tests where a test is possible, but nobody has checked them
 - Pinning and ignoring apps
 
 ## What it can't do
-- Send one app to an AirPlay speaker. [Here is why](docs/airplay.md)
+- Send one app to an AirPlay speaker. That comes in version 0.2, and [this is how it works](docs/airplay.md)
 - Feed app sound into Zoom or OBS as a microphone
 - Give each browser tab its own volume
 - Run on Intel Macs
 
 ## Privacy
-Sound never leaves your Mac. Volumutt makes no network connections, has no accounts or analytics, and
+Sound never leaves your Mac. (From version 0.2, which is not out yet, there is one exception: if you choose an AirPlay
+speaker for an app, macOS sends that app's sound over your network to that speaker.) Volumutt makes no network connections, has no accounts or analytics, and
 records only when you press Record.
 
 ## If something sounds wrong

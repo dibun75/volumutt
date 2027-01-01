@@ -7,8 +7,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use objc2_core_audio::*;
 
+use crate::airplay::{self, AirPlay, Lane};
 use crate::apps;
-use crate::dsp::{self, Chain, Sound};
+use crate::dsp::{self, Chain, OutBuf, Sound};
 use crate::eq;
 use crate::hal::{self, Aggregate, Device, Id, IoProc, IoStats, Listener, Process, Tap};
 use crate::rt::Snapshot;
@@ -146,6 +147,8 @@ pub struct Hearing {
 struct Wanted {
     processes: Vec<Id>,
     device: Device,
+    /// Gets silence and gives the beat, when `device` is an AirPlay speaker.
+    beat: Option<Device>,
 }
 
 struct Live {
@@ -155,6 +158,8 @@ struct Live {
     io: IoProc,
     // Dropped after `io`, which uses it.
     agg: Aggregate,
+    /// Dropped after `io`, which fills it.
+    _lane: Option<Lane>,
     rate: f64,
     running: bool,
     last_count: u64,
@@ -176,6 +181,14 @@ struct Route {
     asked_permission: bool,
     failures: u32,
     retry_at: Instant,
+}
+
+/// What every route shares.
+#[derive(Clone, Copy)]
+struct Around<'a> {
+    tx: &'a Sender<Event>,
+    hearing: &'a Hearing,
+    air: &'a AirPlay,
 }
 
 enum Event {
@@ -200,7 +213,8 @@ impl Engine {
         let hearing = Hearing::default();
         hearing.trusted.store(true, Relaxed);
         hearing.proven.store(true, Relaxed);
-        let mut e = Self::start_with(Arc::new(hearing), report);
+        let air = Arc::new(AirPlay::new(None, &[]));
+        let mut e = Self::start_with(Arc::new(hearing), air, report);
         for (i, spec) in specs.into_iter().enumerate() {
             let shared = Arc::new(RouteShared::default());
             e.set(i, spec, &shared);
@@ -210,10 +224,10 @@ impl Engine {
     }
 
     /// Starts without routes. Add them with [`set`](Self::set).
-    pub fn start_with(hearing: Arc<Hearing>, report: Report) -> Self {
+    pub fn start_with(hearing: Arc<Hearing>, air: Arc<AirPlay>, report: Report) -> Self {
         let (tx, rx) = channel();
         let wake = tx.clone();
-        let thread = std::thread::spawn(move || supervise(&rx, &wake, &hearing, &report));
+        let thread = std::thread::spawn(move || supervise(&rx, &wake, &hearing, &air, &report));
         Self {
             tx,
             thread: Some(thread),
@@ -275,7 +289,13 @@ fn handle(e: Event, routes: &mut Vec<Route>) -> bool {
     true
 }
 
-fn supervise(rx: &Receiver<Event>, tx: &Sender<Event>, hearing: &Hearing, report: &Report) {
+fn supervise(
+    rx: &Receiver<Event>,
+    tx: &Sender<Event>,
+    hearing: &Hearing,
+    air: &AirPlay,
+    report: &Report,
+) {
     let _system: Vec<_> = [
         kAudioHardwarePropertyDevices,
         kAudioHardwarePropertyDefaultOutputDevice,
@@ -300,7 +320,9 @@ fn supervise(rx: &Receiver<Event>, tx: &Sender<Event>, hearing: &Hearing, report
         if !routes.is_empty() {
             let processes = hal::processes();
             apps::forget_all_but(&processes);
-            let devices = hal::output_devices();
+            let mut devices = hal::output_devices();
+            // Gone from the list as soon as the speaker is, so its apps move on as they do when a headset leaves.
+            devices.extend(air.device(&devices));
             let default = hal::default_output().ok();
             for r in routes.iter_mut() {
                 let id = r.id;
@@ -308,8 +330,7 @@ fn supervise(rx: &Receiver<Event>, tx: &Sender<Event>, hearing: &Hearing, report
                     &processes,
                     &devices,
                     default.as_ref(),
-                    tx,
-                    hearing,
+                    Around { tx, hearing, air },
                     &|m: &str| report(id, m),
                 );
             }
@@ -416,8 +437,7 @@ impl Route {
         processes: &[Process],
         devices: &[Device],
         default: Option<&Device>,
-        tx: &Sender<Event>,
-        hearing: &Hearing,
+        Around { tx, hearing, air }: Around,
         say: &dyn Fn(&str),
     ) {
         let now = Instant::now();
@@ -433,6 +453,9 @@ impl Route {
             Some(d) if !mine.is_empty() => Wanted {
                 processes: mine.iter().map(|p| p.id).collect(),
                 device: d.clone(),
+                beat: (d.uid == airplay::UID)
+                    .then(|| airplay::beat(devices).cloned())
+                    .flatten(),
             },
             _ => {
                 if self.live.is_some() {
@@ -485,7 +508,7 @@ impl Route {
                 wanted.device.name, wanted.device.rate
             ));
             // Build the new route first. Its tap already mutes the app, so nothing slips out at full volume.
-            match self.build(wanted, control, tx) {
+            match self.build(wanted, control, tx, air) {
                 Ok(l) => {
                     self.drop_live();
                     *self.shared.io.lock().unwrap() =
@@ -553,9 +576,15 @@ impl Route {
         say(&format!("{e}, trying again in {} ms", wait.as_millis()));
     }
 
-    fn build(&self, wanted: Wanted, control: bool, tx: &Sender<Event>) -> hal::Result<Live> {
+    fn build(
+        &self,
+        wanted: Wanted,
+        control: bool,
+        tx: &Sender<Event>,
+        air: &AirPlay,
+    ) -> hal::Result<Live> {
         let tap = Tap::stereo(&wanted.processes, control)?;
-        let agg = Aggregate::new(&wanted.device, tap)?;
+        let agg = Aggregate::new(wanted.beat.as_ref().unwrap_or(&wanted.device), tap)?;
         let rate = agg.rate()?;
         let mut chain = Chain::new(rate);
         let shared = self.shared.clone();
@@ -563,6 +592,11 @@ impl Route {
             .spec
             .check
             .map(|(f, a)| Checker::new(f, rate, a * f64::from(self.spec.volume), rate as u64));
+        let lane = wanted.beat.is_some().then(|| air.lane());
+        // For the speaker, the sound is finished here and not in the output's own buffer.
+        let mut away = lane
+            .as_ref()
+            .map(|l| (l.tape.clone(), vec![0f32; dsp::MAX_FRAMES * 2]));
         let io = IoProc::new(agg.id, move |io| {
             let (total, in_time) = (io.out_channels(), io.in_time);
             let (input, ch) = io.tap_input();
@@ -576,6 +610,24 @@ impl Route {
                 shared.peak.fetch_max(peak.to_bits(), Relaxed);
             }
             if !control {
+                io.outputs().for_each(|o| o.data.fill(0.0));
+                return;
+            }
+            if let Some((tape, buf)) = &mut away {
+                let n = (input.len() / ch * 2).min(buf.len());
+                let out = OutBuf {
+                    channels: 2,
+                    data: &mut buf[..n],
+                };
+                chain.render(
+                    shared.sound(),
+                    &shared.eq,
+                    input,
+                    ch,
+                    std::iter::once(out),
+                    2,
+                );
+                tape.put(&buf[..n], 2, rate as u32);
                 io.outputs().for_each(|o| o.data.fill(0.0));
                 return;
             }
@@ -623,6 +675,7 @@ impl Route {
             control,
             io,
             agg,
+            _lane: lane,
             rate,
             running: false,
             last_count: 0,

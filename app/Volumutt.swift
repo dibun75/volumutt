@@ -84,6 +84,8 @@ struct MixerView: Decodable, Equatable {
     var duck: Duck? = Duck()
     var order: [Output]? = []
     var scenes: [SceneRow]? = []
+    /// This copy can play one app on an AirPlay speaker.
+    var airplay: Bool? = false
 
     var ignored: [AppRow] { apps.filter { $0.ignored == true } }
     /// Apps with their own controls: the ones that are open, and pinned ones even when they are not.
@@ -514,6 +516,7 @@ struct AppRowView: View {
             Divider()
             ForEach(mixer.view.outputs.filter { $0.hidden != true || $0.uid == app.output?.uid }) { choice($0.name, $0.uid) }
             if let o = app.output, app.outputMissing { choice("\(o.name) (not connected)", o.uid) }
+            if mixer.view.airplay == true { AirPlayButton(app: app, mixer: mixer) }
             let also = app.also ?? []
             let more = mixer.view.outputs.filter { $0.uid != app.playsOn && ($0.hidden != true || also.contains($0)) }
                 + also.filter { a in !mixer.view.outputs.contains { $0.uid == a.uid } }
@@ -538,6 +541,17 @@ struct AppRowView: View {
 
     private func choice(_ name: String, _ uid: String?) -> some View {
         Toggle(name, isOn: Binding(get: { app.output?.uid == uid }, set: { _ in mixer.setOutput(app, uid) }))
+    }
+}
+
+/// Opens the window with the speaker menu. The app moves once a speaker is chosen there.
+struct AirPlayButton: View {
+    let app: AppRow
+    let mixer: Mixer
+
+    var body: some View {
+        let on = mixer.view.outputs.contains { $0.uid == "airplay" }
+        Button(on ? "Change AirPlay speaker…" : "AirPlay speaker…") { mixer.command("air_play", ["app": app.id]) }
     }
 }
 
@@ -610,7 +624,7 @@ struct PermissionNote: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Volumutt can't hear your apps yet", systemImage: "exclamationmark.triangle.fill")
                 .fontWeight(.medium)
-            Text("If something is playing now, allow Volumutt under System Audio Recording, then open it again. Until then your apps play as usual. Sound never leaves this Mac.")
+            Text("If something is playing now, allow Volumutt under System Audio Recording, then open it again. Until then your apps play as usual. Sound stays on this Mac, unless you choose an AirPlay speaker.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             SettingsButton(page: .audio)
@@ -1013,6 +1027,10 @@ struct AppOptions: View {
                 Note("For apps that are too quiet. A limiter holds back the loudest peaks.")
                 AppSwitch(.pin, app, mixer)
                 Note("Keeps the app at the top of the list, even while it is closed.")
+                if mixer.view.airplay == true {
+                    AirPlayButton(app: app, mixer: mixer).controlSize(.small)
+                    Note("Plays this app on an AirPlay speaker, about a second later. Its sound then goes over your network. To stop, choose another output for the app. After you quit Volumutt, choose the speaker again.")
+                }
                 Text("Balance")
                 BalanceSlider(app: app, mixer: mixer).frame(maxWidth: 300)
                 BandsView(bands: app.eq ?? Bands()) { mixer.setBands(app: app.id, $0) }.id(app.id)
@@ -1245,7 +1263,7 @@ struct SettingsPage: View {
         Divider()
         SwiftUI.Link("Read the guide", destination: URL(string: "https://github.com/dibun75/volumutt/blob/main/docs/guide.md")!)
         Text("Volumutt \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
-        Text("Sound never leaves this Mac. Volumutt makes no network connections, and records only when you press Record.")
+        Text("Sound stays on this Mac, unless you choose an AirPlay speaker for an app. Volumutt has no accounts or analytics, and records only when you press Record.")
             .font(.caption).foregroundStyle(.secondary)
     }
 }

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::airplay::{self, AirPlay};
 use crate::apps::{self, Owner};
 use crate::engine::{self, App, Engine, Hearing, Report, RouteShared, RouteSpec};
 use crate::eq::{self, Bands, Filter};
@@ -153,6 +154,11 @@ impl Choice {
         self.is_plain() && !self.boost && !self.pinned && !self.ignored
     }
 
+    fn uses_airplay(&self) -> bool {
+        let mut all = self.output.iter().chain(&self.also);
+        !self.ignored && all.any(|o| o.uid == airplay::UID)
+    }
+
     /// Ears hear loudness roughly in ratios. Squaring makes the middle of the slider sound like about half.
     fn gain(&self) -> f32 {
         if self.muted {
@@ -291,6 +297,10 @@ pub enum Command {
     },
     DeleteScene {
         name: String,
+    },
+    /// Opens the AirPlay speaker menu. The app moves there once a speaker is chosen, so choosing none changes nothing.
+    AirPlay {
+        app: String,
     },
 }
 
@@ -540,10 +550,13 @@ struct State {
     recordings: HashMap<String, Recording>,
     /// Tells us at once when a limited output changes its volume.
     limits: HashMap<String, (hal::Id, Option<Listener>)>,
+    /// Goes to the AirPlay speaker once the user has chosen one.
+    to_airplay: Option<String>,
 }
 
 struct Inner {
     engine: Engine,
+    air: Arc<AirPlay>,
     hearing: Arc<Hearing>,
     state: Mutex<State>,
     path: PathBuf,
@@ -629,6 +642,8 @@ struct View<'a> {
     duck: Duck,
     order: Vec<OutputView<'a>>,
     scenes: Vec<SceneView<'a>>,
+    /// This copy of Volumutt can use AirPlay.
+    airplay: bool,
 }
 
 impl Mixer {
@@ -638,9 +653,11 @@ impl Mixer {
         }
         let settings = Settings::load(&path);
         let hearing = Arc::new(Hearing::default());
+        let air = Arc::new(AirPlay::in_app());
         hearing.trusted.store(settings.heard, Relaxed);
         let inner = Arc::new(Inner {
-            engine: Engine::start_with(hearing.clone(), report),
+            engine: Engine::start_with(hearing.clone(), air.clone(), report),
+            air,
             hearing,
             state: Mutex::new(State {
                 settings,
@@ -688,7 +705,7 @@ impl Mixer {
     pub fn set_output(&self, app: &str, uid: Option<&str>) {
         let known = {
             let s = self.inner.state.lock().unwrap();
-            uid.and_then(|u| s.outputs.iter().find(|o| o.uid == u).cloned())
+            uid.and_then(|u| s.output(u))
         };
         if uid.is_none() || known.is_some() {
             self.change(app, |c| c.output = known);
@@ -722,7 +739,7 @@ impl Mixer {
                 c.set_volume(c.volume);
             }
             Command::Also { app, uid, on } => {
-                let o = s.outputs.iter().find(|o| o.uid == uid).cloned();
+                let o = s.output(&uid);
                 let c = s.choice(&app);
                 c.also.retain(|x| x.uid != uid);
                 c.also.extend(o.filter(|_| on));
@@ -779,6 +796,11 @@ impl Mixer {
             Command::StopRecording { app } => finished = s.recordings.remove(&app),
             Command::SaveScene { name } => s.settings.save_scene(&name),
             Command::UseScene { name } => s.settings.use_scene(&name),
+            Command::AirPlay { app } => {
+                let sorry = "AirPlay could not be opened.";
+                self.inner.air.choose().map_err(|_| sorry.to_string())?;
+                s.to_airplay = Some(app);
+            }
             Command::DeleteScene { name } => s.settings.scenes.retain(|x| x.name != name),
             Command::Order { uids } => {
                 // Names come from the outputs that are here now, or from the last time we saw them.
@@ -901,6 +923,7 @@ impl Mixer {
                     active: s.settings.is_scene(x),
                 })
                 .collect(),
+            airplay: self.inner.air.is_offered(),
         })
         .unwrap_or_default()
     }
@@ -1006,7 +1029,11 @@ impl Inner {
         let default = hal::default_output().map(|d| d.uid).unwrap_or_default();
         let me = std::process::id() as i32;
         let mut now: BTreeMap<String, Row> = BTreeMap::new();
-        for p in processes.iter().filter(|p| p.pid != me) {
+        let helper = self.air.pid();
+        for p in processes
+            .iter()
+            .filter(|p| p.pid != me && Some(p.pid) != helper)
+        {
             if let Some(owner) = apps::owner(p.pid) {
                 let row = now.entry(owner.id.clone()).or_insert(Row {
                     owner,
@@ -1032,6 +1059,13 @@ impl Inner {
             .chain(facetime.then_some(None))
             .collect();
 
+        let air = self.air.status();
+        let speaker = air.speaker.filter(|_| air.ok);
+        outputs.extend(speaker.as_ref().map(|name| Output {
+            uid: airplay::UID.into(),
+            name: format!("{name} (AirPlay)"),
+        }));
+
         let mut s = self.state.lock().unwrap();
         s.calls.update(&talking, Instant::now());
         // Many apps open an audio connection and never play. Show an app once it has played or been changed.
@@ -1056,6 +1090,16 @@ impl Inner {
         if s.settings.mic.muted || !s.settings.mic.before.is_empty() {
             s.mics();
         }
+        if speaker.is_some() {
+            if let Some(app) = s.to_airplay.take() {
+                let to = s.output(airplay::UID);
+                s.choice(&app).output = to;
+                s.changed = Some(Instant::now());
+            }
+        } else if !air.window {
+            s.to_airplay = None;
+        }
+        let needed = s.settings.apps.values().any(Choice::uses_airplay);
         s.sync_all(self);
         let trusted = self.hearing.trusted.load(Relaxed);
         if s.settings.heard != trusted {
@@ -1065,6 +1109,7 @@ impl Inner {
         let save = s.changed.is_some_and(|t| t.elapsed() > SAVE_AFTER);
         let visible = s.visible;
         drop(s);
+        self.air.tend(needed);
         if save {
             self.save();
         }
@@ -1118,6 +1163,15 @@ impl State {
                 filters: Vec::new(),
             }
         })
+    }
+
+    /// A connected output, as it is saved for an app. Another AirPlay speaker tomorrow is still the same choice.
+    fn output(&self, uid: &str) -> Option<Output> {
+        let mut o = self.outputs.iter().find(|o| o.uid == uid).cloned()?;
+        if uid == airplay::UID {
+            o.name = airplay::NAME.into();
+        }
+        Some(o)
     }
 
     /// The uid of the output this app uses, or would use.

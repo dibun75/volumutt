@@ -33,7 +33,9 @@ const HELP: &str = "volumutt-engine, the Volumutt sound engine
   call --app BUNDLE --minutes N
                               test 4: carry a call app's sound and watch its delay
   kill --rounds N             test 5: kill the engine during playback
-  mix                         test the app's logic with a very quiet tone: volume, mute, saved settings, letting go";
+  mix                         test the app's logic with a very quiet tone: volume, mute, saved settings, letting go
+  airplay --helper FILE --seconds N
+                              test: the way to an AirPlay speaker, without a speaker and without sound";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -51,6 +53,7 @@ fn main() -> ExitCode {
         Some("recover") => rig::recover(&args[1..]),
         Some("call") => rig::call(&args[1..]),
         Some("mix") => rig::mix(),
+        Some("airplay") => rig::airplay(&args[1..]),
         Some("soak") => soak(&args[1..]),
         _ => {
             println!("{HELP}");

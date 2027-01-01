@@ -48,13 +48,36 @@ cat > "$app/Contents/Info.plist" <<P
 <key>CFBundleURLSchemes</key><array><string>volumutt</string></array>
 </dict></array>
 <key>NSAppleEventsUsageDescription</key><string>Volumutt pauses Music and Spotify during a call and lets them play on afterwards.</string>
-<key>NSAudioCaptureUsageDescription</key><string>Volumutt needs to hear each app to change its volume or send it to another speaker. Sound never leaves this Mac.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Volumutt needs to hear each app to change its volume or send it to another speaker. Sound stays on this Mac, unless you choose an AirPlay speaker.</string>
+</dict></plist>
+P
+# The AirPlay player is an app of its own inside ours, so that it can't take Volumutt down with it.
+air="$app/Contents/Helpers/Volumutt AirPlay.app"
+mkdir -p "$air/Contents/MacOS"
+clang -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -Werror -arch arm64 -mmacosx-version-min=14.2 \
+  -framework Cocoa -framework AVFoundation -framework AVKit -framework CoreMedia -framework QuartzCore \
+  -o "$air/Contents/MacOS/volumutt-airplay.new" app/airplay/main.m
+mv -f "$air/Contents/MacOS/volumutt-airplay.new" "$air/Contents/MacOS/volumutt-airplay"
+cat > "$air/Contents/Info.plist" <<P
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.volumutt.airplay</string>
+<key>CFBundleName</key><string>Volumutt AirPlay</string>
+<key>CFBundleExecutable</key><string>volumutt-airplay</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>LSMinimumSystemVersion</key><string>14.2</string>
+<key>LSUIElement</key><true/>
 </dict></plist>
 P
 if [ -n "$SIGN" ]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN" "$air"
   codesign --force --options runtime --timestamp --entitlements app/Volumutt.entitlements \
     --identifier dev.volumutt.app --sign "$SIGN" "$app"
 else
+  codesign --force --sign - "$air"
   codesign --force --sign - --identifier dev.volumutt.app \
     --requirements '=designated => identifier "dev.volumutt.app"' "$app"
 fi

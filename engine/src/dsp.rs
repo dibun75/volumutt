@@ -174,7 +174,7 @@ impl Ramp {
 }
 
 /// More than any device asks for at once. Frames beyond it would be silent.
-const MAX_FRAMES: usize = 16_384;
+pub const MAX_FRAMES: usize = 16_384;
 
 /// Everything that happens to an app's sound between the tap and the output. Starts silent.
 pub struct Chain {
